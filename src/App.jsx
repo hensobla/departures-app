@@ -2323,14 +2323,18 @@ function Summary({ session, onSave, onDiscard }) {
    ===================================================================== */
 function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConfirm }) {
   const [date, setDate] = useState(session.date || '');
-  const [goalStr, setGoalStr] = useState(formatTime(session.rehearsalSeconds));
+  const [hDraft, setHDraft] = useState(String(Math.floor(session.rehearsalSeconds / 3600)));
+  const [mDraft, setMDraft] = useState(String(Math.floor((session.rehearsalSeconds % 3600) / 60)));
   const [warmUps, setWarmUps] = useState([...session.warmUps]);
   const [notes, setNotes] = useState(session.notes || '');
   const [rating, setRating] = useState(session.rating ?? null);
   const [editingIdx, setEditingIdx] = useState(null);
 
-  const goalSeconds = parseMMSS(goalStr);
-  const valid = goalSeconds !== null && goalSeconds > 0;
+  // Accept empty as 0 so the fields can be cleared while editing.
+  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
+  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
+  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
+  const valid = goalSeconds > 0 && durH <= 23 && durM <= 59;
 
   const changeWarmUp = (idx, newValue) => {
     const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
@@ -2386,13 +2390,24 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
 
         <div className="mb-6">
           <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>Rehearsal duration</div>
-          <input
-            type="text" inputMode="numeric" value={goalStr}
-            onChange={e => setGoalStr(e.target.value)}
-            placeholder="mm:ss"
-            className="input-text serif tabular text-3xl py-2 px-4 rounded-xl w-full"
-            style={{ fontWeight: 500 }}
-          />
+          <div className="flex items-baseline gap-1 flex-wrap">
+            <input
+              type="text" inputMode="numeric" value={hDraft}
+              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
+              aria-label="Hours"
+              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center"
+              style={{ fontWeight: 500, width: '5rem' }}
+            />
+            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>h</span>
+            <input
+              type="text" inputMode="numeric" value={mDraft}
+              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
+              aria-label="Minutes"
+              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center ml-1"
+              style={{ fontWeight: 500, width: '5rem' }}
+            />
+            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>m</span>
+          </div>
         </div>
 
         <div className="mb-6">
