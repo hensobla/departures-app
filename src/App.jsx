@@ -1618,7 +1618,8 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
    SETUP
    ===================================================================== */
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
-  const [goalStr, setGoalStr] = useState(formatTime(suggestion.seconds));
+  const [hDraft, setHDraft] = useState(String(Math.floor(suggestion.seconds / 3600)));
+  const [mDraft, setMDraft] = useState(String(Math.floor((suggestion.seconds % 3600) / 60)));
   const [currentSuggestion, setCurrentSuggestion] = useState(suggestion);
   const [warmUps, setWarmUps] = useState(() => generateWarmUps(undefined, suggestion.seconds));
   const [notes, setNotes] = useState('');
@@ -1629,13 +1630,18 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
 
+  const setDraftsFromSeconds = (seconds) => {
+    setHDraft(String(Math.floor(seconds / 3600)));
+    setMDraft(String(Math.floor((seconds % 3600) / 60)));
+  };
+
   const choosePeakOption = () => {
-    setGoalStr(formatTime(suggestion.seconds));
+    setDraftsFromSeconds(suggestion.seconds);
     setCurrentSuggestion(suggestion);
     setRecalibrate(false);
   };
   const chooseRecalibrateOption = () => {
-    setGoalStr(formatTime(suggestion.alternative.seconds));
+    setDraftsFromSeconds(suggestion.alternative.seconds);
     setCurrentSuggestion({
       seconds: suggestion.alternative.seconds,
       reason: suggestion.alternative.reason,
@@ -1644,8 +1650,11 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
     setRecalibrate(true);
   };
 
-  const goalSeconds = parseMMSS(goalStr);
-  const goalValid = goalSeconds !== null && goalSeconds > 0;
+  // Accept empty as 0 so the fields can be cleared while editing.
+  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
+  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
+  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
+  const goalValid = goalSeconds > 0 && durH <= 23 && durM <= 59;
 
   const changeWarmUp = (idx, newValue) => {
     const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
@@ -1686,7 +1695,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
 
   const applyShakeUp = () => {
     if (!shakeUpSuggestion) return;
-    setGoalStr(formatTime(shakeUpSuggestion.seconds));
+    setDraftsFromSeconds(shakeUpSuggestion.seconds);
     setCurrentSuggestion(shakeUpSuggestion);
   };
 
@@ -1751,13 +1760,24 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
         )}
         <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
-          <input
-            type="text" inputMode="numeric" value={goalStr}
-            onChange={e => setGoalStr(e.target.value)}
-            placeholder="mm:ss"
-            className="input-text serif tabular text-5xl py-3 px-4 rounded-xl w-full"
-            style={{ fontWeight: 500 }}
-          />
+          <div className="flex items-baseline gap-1 flex-wrap">
+            <input
+              type="text" inputMode="numeric" value={hDraft}
+              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
+              aria-label="Hours"
+              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center"
+              style={{ fontWeight: 500, width: '6.5rem' }}
+            />
+            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>h</span>
+            <input
+              type="text" inputMode="numeric" value={mDraft}
+              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
+              aria-label="Minutes"
+              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center ml-2"
+              style={{ fontWeight: 500, width: '6.5rem' }}
+            />
+            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>m</span>
+          </div>
           {!isVerifyPeak && (
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
