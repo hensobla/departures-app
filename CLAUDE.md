@@ -12,6 +12,14 @@ into separate files preemptively.
 
 ---
 
+## Session continuity
+
+If `HANDOFF.md` exists in the project root, read it first before doing
+anything else. It contains the state of the previous session and
+immediate next steps.
+
+---
+
 ## Stack
 
 - **Vite 6** + **React 18** (StrictMode on)
@@ -93,17 +101,18 @@ Search for these comment headers (`/* === SECTION === */`) to jump:
 | Calendar bits | ~960–1310 | `RatingSelector`, `ConfirmDialog`, `TopBar`, `CheckDot`, `LastSevenDaysStrip`, `CalendarView` (full-month + swipe + Today) |
 | `<Home>` | ~1325–1515 | Home screen. Handles `verify-peak` kind tile + reason copy. **Keep it terse — every change here goes through review.** |
 | `<Setup>` | ~1516–1750 | Pre-session screen. Includes the **verify-best dialog cards** (two cards: "Try your best again" / "Step back") that fire when last session is Fair/Bad below DP. Picking step-back marks the prior session as a regression on Begin. |
-| `<SessionView>` | ~1750–1985 | Active session timer/phases. Includes session-tip rotation (advances per phase, shuffled per session), `useAudioKeepalive`, `useWakeLock` |
-| `<Summary>` | ~1985–2050 | Post-session rating + notes screen |
-| `<EditSession>` | ~2050–2195 | Edit existing session record. Preserves the optional `interpretedAs` field through saves. |
-| `GoalCard` | ~2194–2300 | Hours+minutes editor. **Parameterized** with `label` and `icon` props (defaults to "Rehearsal goal" + Target icon); used by History, Settings, and onboarding (twice on first run) |
-| `ProgressionChart` | ~2328–2685 | Recharts line chart, used by Home (compact) and History (full). Has tab range selector + dot-reveal animation. Knows about the `verify-peak` kind label. |
-| `<HistoryView>` | ~2688–2790 | Sessions list + chart + Add session button + Export/Import |
-| `<SettingsView>` | ~2820–3055 | Notifications (gated), Appearance (System/Light/Dark), Growth Intensity, Developer tools link |
-| `<AlgorithmInspector>` + `<ScratchRow>` | ~3060–3310 | Settings → Developer tools → Algorithm. Read-only inspector with state, next, projection, scratch-history editor, per-row regression toggle. Never touches localStorage. |
-| `<TestProfilesView>` | ~3312–3415 | Developer-tools landing page. Adds entry button to `<AlgorithmInspector>`. |
-| `<Onboarding>` | ~3415–3600 | 4–5 step intro. Goal step shows **dual cards on first run** (Current best + Rehearsal goal); single card when re-opened via i icon. |
-| `<App>` (root) | ~3600–end | View routing (incl. `view === 'inspector'`), all top-level state, persistence effects, `handle*` callbacks. `dismissOnboarding` accepts `initialBestSeconds` and seeds session #1 on first run. `handleBeginSession` mutates last session for regression marking when verify-best chooses Step back. |
+| `<SessionView>` | ~1750–2019 | Active session timer/phases. Top-right list icon opens `<SessionOverview>` (kept rendered alongside, not view-routed, so the active timer keeps ticking). Cue text (`phaseCue`) sits steady — no pulse animation. Includes session-tip rotation (advances per phase, shuffled per session), `useAudioKeepalive`, `useWakeLock`. |
+| `<SessionOverview>` | ~2019–2153 | In-session phase list (warm-ups, settles, rehearsal) shown as a single card with thin-line separators. Active row highlighted (clay tint, accent border, live countdown). Done rows greyed with a check. The just-completed row gets the `pulse-row-bg` keyframe (defined in `index.css`) and surfaces an inline "Next Step ›" pill that replaces the duration; tapping it advances the phase and closes the overview in one step. Rehearsal row is visually distinct (italic serif, larger font, clay tint, no left border). Reads `remaining` from `<SessionView>` so the active row's countdown is correct in both running and paused states. |
+| `<Summary>` | ~2153–2218 | Post-session rating + notes screen. |
+| `<EditSession>` | ~2218–2360 | Edit existing session record. Preserves the optional `interpretedAs` field through saves. |
+| `GoalCard` | ~2360–2459 | Hours+minutes editor. **Parameterized** with `label` and `icon` props (defaults to "Rehearsal goal" + Target icon); used by History, Settings, and onboarding (twice on first run). |
+| `ProgressionChart` | ~2494–2854 | Recharts line chart, used by Home (compact) and History (full). Has tab range selector + dot-reveal animation. Knows about the `verify-peak` kind label. |
+| `<HistoryView>` | ~2854–2959 | Sessions list + chart + Add session button + Export/Import. |
+| `<SettingsView>` | ~2989–3225 | Notifications (gated), Appearance (System/Light/Dark), Growth Intensity, Developer tools link. |
+| `<AlgorithmInspector>` + `<ScratchRow>` | ~3225–3478 | Settings → Developer tools → Algorithm. Read-only inspector with state, next, projection, scratch-history editor, per-row regression toggle. Never touches localStorage. |
+| `<TestProfilesView>` | ~3478–3581 | Developer-tools landing page. Adds entry button to `<AlgorithmInspector>`. |
+| `<Onboarding>` | ~3581–3770 | 4–5 step intro. Goal step shows **dual cards on first run** (Current best + Rehearsal goal); single card when re-opened via i icon. |
+| `<App>` (root) | ~3770–end | View routing (incl. `view === 'inspector'`), all top-level state, persistence effects, `handle*` callbacks. `dismissOnboarding` accepts `initialBestSeconds` and seeds session #1 on first run. `handleBeginSession` mutates last session for regression marking when verify-best chooses Step back. |
 
 When adding new state, the convention is: state lives in `<App>`, wires down via props. Sub-components own only ephemeral UI state (which tab, hover, etc.).
 
@@ -229,12 +238,14 @@ Some changes go straight to main when they're small and obviously correct.
 6. **Setting state inside a regular `useEffect` for the chart animation reset.** First paint shows dots at opacity:1 (previous animation's end state) before the reset takes effect — animation runs backwards. Use `useLayoutEffect` for the pre-paint reset.
 7. **`min-w-10` not in default Tailwind.** Tailwind 3.4+ ships it; verified in `tailwind.config.js`.
 8. **Dialog "Dismiss" actions that don't snapshot the right state.** The goal-reached dismissal is keyed on `goalSeconds` at dismiss time, so changing the goal naturally re-arms the tile.
+9. **`SessionOverview`'s active-row countdown gated only on `phaseState === 'running'`.** When the user pauses, the row falls through to `p.durationSeconds` and shows the full phase length, not the time-left. Fix: include `'paused'` in the condition so `remaining` is used for both states.
 
 ---
 
-## Most-recent state (as of 2026-05-04)
+## Most-recent state (as of 2026-05-07)
 
-- All branches merged. `main` is at `b1407ba`.
+- All branches merged. `main` is at `9e95400`.
+- **In-session phase overview** at SessionView's top-right list icon. Single-card list with thin-line separators showing all warm-ups, settles, and rehearsal. Active row highlighted with live countdown (correct in both running and paused states); done rows greyed; rehearsal stands out (italic serif, larger font, clay tint). When a phase's timer completes while the overview is open, the just-completed row gently pulses (`pulse-row-bg` keyframe in `index.css`) and the duration is replaced by an inline "Next Step ›" pill — tapping it advances + closes the overview in one step. Standard SessionView's cue text (`phaseCue`) no longer pulses.
 - **Algorithm reworked to the demonstrated-best (DP) model.** Step-up basis = `max(lastSecs, peakSecs)`. Verify-best dialog on Setup when Fair/Bad lands below DP. The only way DP drops is an explicit `interpretedAs: 'regression'` marking — see Algorithm core above.
 - **Onboarding's goal step shows dual cards on first run** (Current best + Rehearsal goal). Picking a Current best seeds session #1 as a Great-rated baseline so the algorithm has a starting DP. Re-opening the guide via the i icon (post-history) shows the original single-goal step.
 - **Algorithm inspector dev tool** at Settings → Developer tools → Algorithm: state (DP, last), next session, next 10 projected with reasons, scratch-history editor with per-row "mark as regression" toggle. Read-only — never touches localStorage.
