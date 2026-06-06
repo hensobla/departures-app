@@ -1882,6 +1882,15 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
   const isLast = session.currentPhaseIndex >= session.phases.length - 1;
   const nextPhase = !isLast ? session.phases[session.currentPhaseIndex + 1] : null;
 
+  // Capture the rehearsal end time while running so the "Ends at HH:MM"
+  // label keeps its value across the pause fade-out (phaseEndTime is
+  // cleared when pausing).
+  const isRehearsal = phase.type === 'rehearsal';
+  const rehearsalEndsAtRef = useRef(null);
+  if (isRehearsal && session.phaseState === 'running' && session.phaseEndTime) {
+    rehearsalEndsAtRef.current = session.phaseEndTime;
+  }
+
   // Track whether the document was hidden at any point during the current
   // running segment, so that when JS resumes after an iOS background-suspend
   // we can still fire a real system notification rather than just a (now
@@ -2059,11 +2068,25 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
         >
           {formatTime(remaining)}
         </div>
-        <div className="text-xs tracking-widest uppercase mb-12" style={{ color: 'var(--ink-muted)' }}>
-          {session.phaseState === 'running' ? 'Running' :
-           session.phaseState === 'paused' ? 'Paused' :
-           session.phaseState === 'complete' ? 'Complete' : 'Ready'}
-        </div>
+        {isRehearsal && (session.phaseState === 'running' || session.phaseState === 'paused') ? (
+          <div
+            className="text-xs tracking-widest uppercase mb-12 transition-opacity duration-500"
+            style={{
+              color: 'var(--ink-muted)',
+              opacity: session.phaseState === 'running' ? 1 : 0,
+            }}
+          >
+            {rehearsalEndsAtRef.current
+              ? `Ends at ${new Date(rehearsalEndsAtRef.current).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+              : ' '}
+          </div>
+        ) : (
+          <div className="text-xs tracking-widest uppercase mb-12" style={{ color: 'var(--ink-muted)' }}>
+            {session.phaseState === 'running' ? 'Running' :
+             session.phaseState === 'paused' ? 'Paused' :
+             session.phaseState === 'complete' ? 'Complete' : 'Ready'}
+          </div>
+        )}
         <div className="w-full max-w-xs space-y-3">
           {session.phaseState === 'waiting' && (
             <button onClick={startTimer} className="btn-primary w-full py-4 rounded-full flex items-center justify-center gap-2">
