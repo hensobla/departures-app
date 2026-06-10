@@ -204,6 +204,11 @@ The notifications experience (system notifications, audio keepalive, volume cont
 
 The persisted user pref (`notificationsEnabledRaw`) is preserved so flipping the flag back to `true` restores everyone's previous choice. To re-enable, flip the constant; nothing else needs changing.
 
+### Copy style (user-facing strings)
+- **No em-dashes (—) in user-facing copy.** Use a period, comma, colon, or the "·" separator instead. (Em-dashes in code comments are fine; the "—" empty-value placeholder glyphs in `formatDate` and the peak displays are also fine — those are dashes-as-data, not prose.)
+- **Don't assume the dog's sex.** Use the pet's name (`petName` in settings, threaded as a prop) with a neutral fallback like "your dog". Never he/him/she/her. Example: `` `${petName || 'Your dog'}'s best…` ``.
+- The History view is user-facing titled **PERFORMANCE** ("View performance" CTA on Home); the component/view name stays `HistoryView`/`'history'` internally.
+
 ### Branch workflow
 The user prefers small focused branches when experimenting (`test-profiles`, `chart-animation`, etc.) and merges back when satisfied. The workflow:
 1. `git checkout -b feature-name`

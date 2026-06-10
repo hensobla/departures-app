@@ -379,7 +379,7 @@ function phaseCue(phase) {
       ? 'Step outside, then come right back in'
       : 'Step outside';
   }
-  if (phase.type === 'settle') return 'Back inside — be with your dog';
+  if (phase.type === 'settle') return 'Back inside, be with your dog';
   if (phase.type === 'rehearsal') return 'Leave for the full rehearsal';
   return '';
 }
@@ -499,7 +499,7 @@ function computeNextRehearsal(history, opts = {}) {
     const seconds = Math.max(60, roundDuration(peakSecs * factor));
     return {
       seconds,
-      reason: `${daysSince} days since your last session — start with a shorter rehearsal.`,
+      reason: `${daysSince} days since your last session. Start with a shorter rehearsal.`,
       kind: 'inactivity',
       daysSince,
       currentPeak: peakSecs,
@@ -566,7 +566,7 @@ function computeNextRehearsal(history, opts = {}) {
     })();
     return {
       seconds: peakSecs,
-      reason: `Last session was below your best — try ${formatTime(peakSecs)} again.`,
+      reason: `Last session was below your best. Try ${formatTime(peakSecs)} again.`,
       kind: 'verify-peak',
       currentPeak: peakSecs,
       alternative: {
@@ -1559,10 +1559,10 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
               <button
                 type="button"
                 onClick={onHistory}
-                aria-label="View history"
+                aria-label="View performance"
                 className="btn-secondary text-xs px-2.5 py-1 rounded-full"
               >
-                View history →
+                View performance →
               </button>
             </div>
             <ProgressionChart
@@ -1642,7 +1642,7 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
             onClick={onStartWarmUps}
             className="btn-ghost w-full mt-2 py-2.5 text-sm flex items-center justify-center gap-1"
           >
-            Just the warm-ups <ChevronRight size={15} />
+            Just some warm-ups <ChevronRight size={15} />
           </button>
         </div>
       </div>
@@ -1753,7 +1753,7 @@ function WarmUpPill({ value, onChange, onRemove, max = 600 }) {
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
                  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
-                 warmUpsOnly = false }) {
+                 warmUpsOnly = false, petName = '' }) {
   // Wheels work in whole minutes, so the editable goal starts at the
   // suggestion floored to the minute (matching what the wheels display).
   const [goalSeconds, setGoalSeconds] = useState(Math.floor(suggestion.seconds / 60) * 60);
@@ -1846,8 +1846,8 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
       <div className="flex-1 min-h-0 px-6 pb-24 overflow-y-auto">
         {warmUpsOnly && (
           <div className="mb-6 text-sm leading-snug" style={{ color: 'var(--ink-soft)' }}>
-            A pre-departure routine — run your warm-ups, then leave for real.
-            Nothing is timed after the last warm-up and nothing is saved to history.
+            A pre-departure routine: run your warm-ups, then leave for real.
+            Nothing is timed after the last warm-up and nothing is saved to your performance record.
           </div>
         )}
         {!warmUpsOnly && isVerifyPeak && (
@@ -1872,7 +1872,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                 <div className="flex items-center gap-2 mb-1">
                   <Target size={14} style={{ color: 'var(--clay)' }} />
                   <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Try your best again — {formatTime(suggestion.seconds)}
+                    Try your best again ({formatTime(suggestion.seconds)})
                   </span>
                 </div>
                 <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
@@ -1892,7 +1892,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                 <div className="flex items-center gap-2 mb-1">
                   <TrendingDown size={14} style={{ color: 'var(--amber)' }} />
                   <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Step back — {formatTime(suggestion.alternative.seconds)}
+                    Step back ({formatTime(suggestion.alternative.seconds)})
                   </span>
                 </div>
                 <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
@@ -1909,7 +1909,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
               <div className="text-xs" style={{ color: 'var(--ink-soft)' }}>
-                <span>Suggested <span className="tabular mono">{formatTime(currentSuggestion.seconds)}</span> — <span className="serif italic">{currentSuggestion.reason}</span></span>
+                <span>Suggested <span className="tabular mono">{formatTime(currentSuggestion.seconds)}</span> · <span className="serif italic">{currentSuggestion.reason}</span></span>
               </div>
             </div>
           )}
@@ -1998,7 +1998,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           </div>
           <textarea
             value={notes} onChange={e => setNotes(e.target.value)}
-            rows={3} placeholder="How's he doing today?"
+            rows={3} placeholder={`How's ${petName || 'your dog'} doing today?`}
             className="input-text w-full p-3 rounded-xl text-sm resize-none"
           />
         </div>}
@@ -2224,8 +2224,8 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
         >
           {session.phaseState === 'complete'
             ? (isLast
-                ? (session.warmUpsOnly ? 'All warmed up — head out when ready' : 'Done — welcome back')
-                : 'Time up — come on in')
+                ? (session.warmUpsOnly ? 'All warmed up, head out when ready' : 'Done, welcome back')
+                : 'Time up, come on in')
             : phaseCue(phase)}
         </div>
         <div
@@ -2697,7 +2697,7 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
    the (editable) goal as the two ends of one progress bar, so the
    relationship between them is the visualization itself.
    ===================================================================== */
-function PeakGoalCard({ history, goalSeconds, onChange, askConfirm }) {
+function PeakGoalCard({ history, goalSeconds, onChange, askConfirm, petName = '' }) {
   const [editing, setEditing] = useState(false);
   const [draftSeconds, setDraftSeconds] = useState(goalSeconds);
   const peak = peakAcceptableSeconds(history);
@@ -2773,9 +2773,9 @@ function PeakGoalCard({ history, goalSeconds, onChange, askConfirm }) {
           </div>
           <div className="text-xs mt-1.5" style={{ color: 'var(--ink-soft)' }}>
             {reached
-              ? 'Best has reached the goal — set a higher one if you like.'
+              ? 'Best has reached the goal. Set a higher one if you like.'
               : peak > 0
-                ? `His best is ${percent}% of the way to the goal.`
+                ? `${petName || 'Your dog'}'s best is ${percent}% of the way to the goal.`
                 : 'Rate a session Great or Good to set a best.'}
           </div>
         </>
@@ -3185,7 +3185,7 @@ function ProgressionChart({
 }
 
 function HistoryView({ history, goalSeconds, growthIntensity = 'typical',
-                       onChangeGoal, askConfirm,
+                       onChangeGoal, askConfirm, petName = '',
                        onBack, onEdit, onAdd, onExport, onImport }) {
   const fileInputRef = useRef(null);
   const sorted = [...history].sort((a, b) => b.number - a.number);
@@ -3193,12 +3193,12 @@ function HistoryView({ history, goalSeconds, growthIntensity = 'typical',
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title="HISTORY"
+        title="PERFORMANCE"
         left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
 
-        <PeakGoalCard history={history} goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} />
+        <PeakGoalCard history={history} goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} petName={petName} />
 
         {history.length > 0 && (
           <ProgressionChart
@@ -3302,7 +3302,7 @@ const GROWTH_OPTIONS = [
     emoji: '🚶',
     label: 'Typical',
     sub: 'Balanced pace',
-    desc: "The default progression. Increments scale with your current duration — 30 s at short sessions, a few minutes once you're past 20 min.",
+    desc: "The default progression. Increments scale with your current duration: 30 s at short sessions, a few minutes once you're past 20 min.",
   },
   {
     id: 'fast',
@@ -3321,6 +3321,7 @@ const THEME_OPTIONS = [
 
 function SettingsView({
   volume, notificationsEnabled, growthIntensity, themeMode, notifPermission,
+  petName, onPetNameChange,
   onVolumeChange, onNotificationsChange, onGrowthIntensityChange, onThemeModeChange,
   onPreviewSound, onTestNotification, onOpenTestProfiles, onBack,
 }) {
@@ -3345,6 +3346,30 @@ function SettingsView({
         left={<button onClick={onBack} className="btn-ghost p-2" aria-label="Back"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
+
+        {/* Pet name. Personalizes copy across the app; when empty the
+            copy falls back to neutral phrasing ("your dog"). */}
+        <div className="card p-4 mb-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Heart size={16} style={{ color: 'var(--ink-muted)' }} />
+            <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Your dog
+            </div>
+          </div>
+          <div className="text-sm mb-2" style={{ color: 'var(--ink)' }}>Name</div>
+          <input
+            type="text"
+            value={petName}
+            onChange={e => onPetNameChange(e.target.value)}
+            placeholder="e.g. Biscuit"
+            maxLength={30}
+            aria-label="Pet name"
+            className="input-text w-full py-2.5 px-3 rounded-xl text-sm"
+          />
+          <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
+            Used to personalize the app. Leave blank and the app says "your dog" instead.
+          </div>
+        </div>
 
         {/* Notifications + Audio (merged). Gated on the feature flag — the
             entire card is hidden until the notification experience is
@@ -3900,7 +3925,7 @@ function TestProfilesView({ onLoadProfile, chartAnimSpeed, onChartAnimSpeedChang
               Algorithm inspector
             </div>
             <div className="text-xs mt-0.5 leading-snug" style={{ color: 'var(--ink-muted)' }}>
-              See your best, next session, and the next 10 projected — edit a scratch history to test scenarios.
+              See your best, next session, and the next 10 projected. Edit a scratch history to test scenarios.
             </div>
           </div>
           <ChevronRight size={16} style={{ color: 'var(--ink-muted)', flexShrink: 0, marginLeft: 12 }} />
@@ -3936,13 +3961,13 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
       key: 'flow',
       title: 'Step out, come back, breathe, repeat.',
       body:
-        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your dog. After the warm-ups comes one longer rehearsal — same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
+        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your dog. After the warm-ups comes one longer rehearsal: same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
     },
     {
       key: 'rating',
       title: 'Be honest. The rating shapes what comes next.',
       body:
-        "After each rehearsal, pick a rating based on how much your dog barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much — ease back, no guilt.",
+        "After each rehearsal, pick a rating based on how much your dog barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much. Ease back, no guilt.",
       ratings: true,
     },
     {
@@ -3951,8 +3976,8 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
         ? 'Where you are, and where you want to go.'
         : 'Pick a duration to build toward.',
       body: showInitialBest
-        ? "Two numbers shape your sessions: how long your dog can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime — tap the i in the top corner of the home screen to revisit this guide."
-        : "Your goal is how long you ultimately want your dog to be okay alone — an hour is a good starting target. You can change this any time from the History screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
+        ? "Two numbers shape your sessions: how long your dog can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime by tapping the i in the top corner of the home screen to revisit this guide."
+        : "Your goal is how long you ultimately want your dog to be okay alone. An hour is a good starting target. You can change this any time from the Performance screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
     },
   ];
 
@@ -4139,6 +4164,7 @@ export default function App() {
   const [warmUpMaxSeconds, setWarmUpMaxSeconds] = useState(null);
   const [warmUpCountPref, setWarmUpCountPref] = useState(null);
   const [settleSeconds, setSettleSeconds] = useState(DEFAULT_SETTLE_SECONDS);
+  const [petName, setPetName] = useState('');
   // 'system' = follow OS preference (default); 'light'/'dark' = forced.
   const [themeMode, setThemeMode] = useState('system');
   // Default to 'fast' so the reveal feels snappy on the home tile; users
@@ -4249,6 +4275,9 @@ export default function App() {
           && settings.settleSeconds >= SETTLE_MIN && settings.settleSeconds <= SETTLE_MAX) {
         setSettleSeconds(settings.settleSeconds);
       }
+      if (typeof settings.petName === 'string') {
+        setPetName(settings.petName.slice(0, 30));
+      }
     }
 
     if (!storageGet('onboardingDismissed') && hist.length === 0) {
@@ -4300,8 +4329,9 @@ export default function App() {
       warmUpMaxSeconds,
       warmUpCount: warmUpCountPref,
       settleSeconds,
+      petName,
     });
-  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, settleSeconds, loaded]);
+  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, settleSeconds, petName, loaded]);
 
   // Apply themeMode to <html data-theme>. CSS does the rest:
   //   - 'system' → no attribute → :root + prefers-color-scheme media query
@@ -4647,7 +4677,7 @@ export default function App() {
           style={{ background: 'var(--clay)', color: 'var(--on-clay)' }}
         >
           <span className="flex-1 leading-snug">
-            Couldn't save to this device. Your last change may not persist — export your data from History to be safe.
+            Couldn't save to this device. Your last change may not persist. Export your data from Performance to be safe.
           </span>
           <button
             onClick={() => setStorageError(null)}
@@ -4704,6 +4734,8 @@ export default function App() {
             growthIntensity={growthIntensity}
             themeMode={themeMode}
             notifPermission={notifPermission}
+            petName={petName}
+            onPetNameChange={setPetName}
             onVolumeChange={setVolume}
             onNotificationsChange={handleNotificationsChange}
             onGrowthIntensityChange={setGrowthIntensity}
@@ -4733,6 +4765,7 @@ export default function App() {
             nextNumber={nextNumber}
             suggestion={autoSuggestion}
             shakeUpSuggestion={shakeUpSuggestion}
+            petName={petName}
             warmUpMaxSeconds={warmUpMaxSeconds}
             warmUpCountPref={warmUpCountPref}
             settleSeconds={settleSeconds}
@@ -4786,6 +4819,7 @@ export default function App() {
             growthIntensity={growthIntensity}
             onChangeGoal={handleChangeGoal}
             askConfirm={askConfirm}
+            petName={petName}
             onBack={() => setView('home')}
             onEdit={handleEditFromHistory}
             onAdd={handleAddSessionFromHistory}
