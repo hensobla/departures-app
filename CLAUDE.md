@@ -155,7 +155,10 @@ Everything stored as JSON in `localStorage`. Keys:
   rehearsalSeconds: number,
   notes: string,
   rating: 1 | 2 | 3 | 4 | null,         // 1=Great, 2=Good, 3=Fair, 4=Bad, null=unrated
-  interpretedAs?: 'regression',          // optional: explicit user signal that drops DP
+  interpretedAs?: 'regression'           // explicit user signal that drops DP
+              | 'inactivity-recovery'    // ease-back chosen on the welcome-back screen (recovery anchor)
+              | 'recovery',              // session begun while recovery mode was active
+  recoveryPace?: 'gentle' | 'typical' | 'quick',  // pace in effect when a recovery session was begun
 }
 ```
 
@@ -172,11 +175,15 @@ The dog's **demonstrated best (DP)** is the longest session he's rated Great or 
 `computeNextRehearsal(history, opts)` returns `{ seconds, reason, kind, alternative?, currentPeak? }`. Kinds:
 
 - `'fresh'` — first session ever, suggests 5min
+- `'inactivity'` — 7+ days since last session with DP > 0. The user chooses on Setup: ease back in (default `seconds`, tiered 60/50/35% of DP by gap length, editable) or pick up where they left off (the `alternative`, kind `'repeat'` at last duration). Choosing ease-back marks the session `interpretedAs: 'inactivity-recovery'` with the chosen `recoveryPace`, anchoring recovery mode.
+- `'recovery'` — recovery mode is active (see `activeRecovery`). Climbs from the **last** session (never `max(last, peak)`) via `stepUpIncrement(last, rating)` scaled by the recovery pace (gentle 0.5 / typical 1.0 / quick 1.5 — replaces growthIntensity while recovering), capped at DP. The capped session reads "Back to your best"; completing it at Great/Good exits recovery. Carries `pace` and precomputed `paceOptions` so Setup's pace pills update the wheel without re-deriving math. Fair mid-recovery → `'repeat'`, Bad → `'step-back'`; verify-peak is unreachable while recovering (a below-DP Fair/Bad is expected mid-rebuild).
 - `'verify-peak'` — last rated Fair/Bad strictly *below* DP, not yet marked as regression. Default `seconds` is DP itself ("try your best again"). The `alternative` field carries a recalibrate path: `{ seconds, reason, kind: 'step-back' | 'repeat', newPeak }`. The Setup screen surfaces both as cards.
 - `'step-back'` — last rated Bad and not below DP (or DP=0). 60% of last duration, floored at 60s.
 - `'repeat'` — last rated Fair and not below DP. Same duration.
-- `'shake-up'` — auto-fired when last 3 sessions are all acceptable AND increasing. ~65% of recent average. Manual via `forceShakeUp: true`.
+- `'shake-up'` — auto-fired when last 3 sessions are all acceptable AND increasing AND none recovery-marked (a recovery climb is increasing by design; shaking up right after a rebuild would undo it). ~65% of recent average. Manual via `forceShakeUp: true`.
 - `'step-up'` — happy path. **Basis is `max(lastSecs, peakSecs)`** (Flavor A) — a casual short success doesn't reset progression, the dog has already demonstrated longer. Increments via `stepUpIncrement(basis, rating)`; past 40 min and 60 min they grow more aggressive. Sub-5min always uses 30s increments regardless of rating (smaller would round to zero after growth-intensity scaling).
+
+**Recovery mode** is derived entirely from history (`activeRecovery(sorted)`): active iff the latest session is recovery-marked (`'inactivity-recovery'` or `'recovery'`) and no session in the trailing marked run was rated Great/Good at >= DP. Every session begun while recovery is active (and at or below DP) gets marked `'recovery'` + `recoveryPace` in `handleBeginSession`, so repeats, step-backs, and the exact-peak attempt all stay inside recovery. Picking "pick up where you left off" marks nothing, which cancels recovery by contiguity. Pace is changeable on every recovery Setup via `PaceSelector`.
 
 **Regression-marking flow.** When a Fair/Bad lands below DP, the next time the user opens Setup they see the verify-best dialog: "Try your best again" (default — DP unchanged) or "Step back" (recalibrate). Picking Step back sets `interpretedAs: 'regression'` on the prior session at Begin time. `demonstratedPeak()` then drops DP to the highest Great/Good *strictly shorter than* the regressed session, or 0 if none exists. Reversible by editing the session record.
 
@@ -247,9 +254,11 @@ Some changes go straight to main when they're small and obviously correct.
 
 ---
 
-## Most-recent state (as of 2026-05-07)
+## Most-recent state (as of 2026-06-10)
 
-- All branches merged. `main` is at `9e95400`.
+- On branch `warmup-preferences` (unmerged): time-wheel entry everywhere, warm-up preferences (Setup panel + Settings card), settle-time pref, warm-ups-only flow, pet-name setting, History retitled PERFORMANCE, copy pass (no em-dashes, "pet"), and the **recovery-mode algorithm rework** (welcome-back choice cards, paced multi-session climb back to DP replacing the old one-shot inactivity bridge). EditSession marker-stripping bug fixed (`interpretedAs`/`recoveryPace` now survive edits).
+
+Earlier (as of 2026-05-07, `main` at `9e95400`):
 - **In-session phase overview** at SessionView's top-right list icon. Single-card list with thin-line separators showing all warm-ups, settles, and rehearsal. Active row highlighted with live countdown (correct in both running and paused states); done rows greyed; rehearsal stands out (italic serif, larger font, clay tint). When a phase's timer completes while the overview is open, the just-completed row gently pulses (`pulse-row-bg` keyframe in `index.css`) and the duration is replaced by an inline "Next Step ›" pill — tapping it advances + closes the overview in one step. Standard SessionView's cue text (`phaseCue`) no longer pulses.
 - **Algorithm reworked to the demonstrated-best (DP) model.** Step-up basis = `max(lastSecs, peakSecs)`. Verify-best dialog on Setup when Fair/Bad lands below DP. The only way DP drops is an explicit `interpretedAs: 'regression'` marking — see Algorithm core above.
 - **Onboarding's goal step shows dual cards on first run** (Current best + Rehearsal goal). Picking a Current best seeds session #1 as a Great-rated baseline so the algorithm has a starting DP. Re-opening the guide via the i icon (post-history) shows the original single-goal step.

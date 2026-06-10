@@ -394,6 +394,14 @@ function roundDuration(seconds) {
 /* ---- Next-rehearsal suggestion ---- */
 const GROWTH_MULTIPLIERS = { slow: 0.5, typical: 1.0, fast: 1.5 };
 
+// Recovery-mode pace, chosen by the user on the welcome-back screen.
+// Replaces (not stacks with) growthIntensity while a recovery is active —
+// the in-context choice is honored literally, no double scaling.
+const RECOVERY_PACE_MULTIPLIERS = { gentle: 0.5, typical: 1.0, quick: 1.5 };
+const paceFromGrowth = (g) => (g === 'slow' ? 'gentle' : g === 'fast' ? 'quick' : 'typical');
+const isRecoveryMarked = (s) =>
+  s.interpretedAs === 'inactivity-recovery' || s.interpretedAs === 'recovery';
+
 // Demonstrated peak (DP), in seconds: the longest session the dog has
 // successfully completed at Great or Good. Walks history forward, bumping
 // the peak on each Great/Good and dropping it when the user has explicitly
@@ -425,6 +433,26 @@ function demonstratedPeak(sorted) {
     }
   }
   return peak;
+}
+
+// Recovery mode: active iff the most recent session is recovery-marked AND
+// no session in the trailing marked run was rated Great/Good at or above
+// the demonstrated peak (such a session re-demonstrates the old best and
+// ends the recovery). Derived entirely from history — no separate storage.
+// Pace = the latest marked session that carries one; 'typical' otherwise
+// (which gracefully upgrades pre-existing histories from the old one-shot
+// bridge flow, whose sessions carry 'inactivity-recovery' but no pace).
+function activeRecovery(sorted) {
+  if (!sorted.length || !isRecoveryMarked(sorted[sorted.length - 1])) return null;
+  const peak = demonstratedPeak(sorted);
+  if (peak <= 0) return null;
+  let pace = null;
+  for (let i = sorted.length - 1; i >= 0 && isRecoveryMarked(sorted[i]); i--) {
+    const s = sorted[i];
+    if ((s.rating === 1 || s.rating === 2) && s.rehearsalSeconds >= peak) return null;
+    if (pace === null && s.recoveryPace) pace = s.recoveryPace;
+  }
+  return { pace: pace || 'typical', peak };
 }
 
 // Increment ladder used by the step-up branch. Magnitude scales with basis
@@ -483,14 +511,15 @@ function computeNextRehearsal(history, opts = {}) {
     };
   }
 
-  // Inactivity: ease back in after a week or more away. Reduction is tiered
-  // by gap length — a short break warrants a small dip, a long one a deeper
-  // one (the dog may have genuinely lost capacity). Requires an established
-  // peak; otherwise we have no anchor to scale against and fall through to
-  // normal logic. The recovery session is marked `interpretedAs:
-  // 'inactivity-recovery'` when it's logged, which triggers the bridge
-  // branch below for the *next* session — but only while the recovery
-  // itself is still recent; another long gap re-enters inactivity here.
+  // Inactivity: a week or more away. The user chooses how to restart on
+  // the Setup screen: ease back in (tiered reduction below, default) or
+  // pick up where they left off (the `alternative`). Reduction is tiered
+  // by gap length — a short break warrants a small dip, a long one a
+  // deeper one (the pet may have genuinely lost capacity). Requires an
+  // established peak; otherwise we have no anchor to scale against and
+  // fall through to normal logic. Choosing ease-back marks the session
+  // `interpretedAs: 'inactivity-recovery'`, anchoring the recovery-mode
+  // branch below; another long gap re-enters this choice.
   const todayYmd = ymdLocal(new Date());
   const lastYmd = last.date ? last.date.slice(0, 10) : todayYmd;
   const daysSince = daysBetweenYmd(lastYmd, todayYmd);
@@ -499,31 +528,62 @@ function computeNextRehearsal(history, opts = {}) {
     const seconds = Math.max(60, roundDuration(peakSecs * factor));
     return {
       seconds,
-      reason: `${daysSince} days since your last session. Start with a shorter rehearsal.`,
+      reason: `${daysSince} days since your last session. You choose how to restart.`,
       kind: 'inactivity',
       daysSince,
       currentPeak: peakSecs,
+      alternative: {
+        seconds: lastSecs,
+        reason: 'Pick up where you left off.',
+        kind: 'repeat',
+      },
     };
   }
 
-  // Inactivity bridge: the most recent session was a recovery (rated
-  // acceptably and below peak) AND it was recent. Take one step halfway
-  // to peak before resuming normal step-up, so we don't snap back from
-  // 50% straight to peak. If the recovery was rated Fair/Bad, this
-  // branch is skipped and verify-peak (below) handles it instead — the
-  // user can then choose to recalibrate peak downward.
-  if (
-    last.interpretedAs === 'inactivity-recovery' &&
-    isAcceptable(last.rating) &&
-    peakSecs > 0 &&
-    last.rehearsalSeconds < peakSecs
-  ) {
-    const bridge = Math.max(60, roundDuration((last.rehearsalSeconds + peakSecs) / 2));
+  // Recovery mode: an ease-back is in progress (see activeRecovery). Climb
+  // back toward the old peak from the LAST session — never max(last, peak),
+  // which is exactly the snap-back this branch exists to prevent — using
+  // the normal increment ladder scaled by the user's chosen recovery pace
+  // instead of growthIntensity. The climb caps at the old peak; completing
+  // that capped session at Great/Good re-demonstrates the best and exits
+  // recovery naturally. Fair repeats, Bad steps back, and verify-peak
+  // (below) is unreachable while recovering: Fair/Bad below the old peak
+  // is expected mid-rebuild, not evidence of regression.
+  const recovery = activeRecovery(sorted);
+  if (recovery) {
+    if (last.rating === 4) {
+      return {
+        seconds: Math.max(60, roundDuration(lastSecs * 0.6)),
+        reason: 'Step back after a rough session, then keep climbing.',
+        kind: 'step-back',
+      };
+    }
+    if (last.rating === 3) {
+      return {
+        seconds: lastSecs,
+        reason: 'Repeat this length before climbing again.',
+        kind: 'repeat',
+      };
+    }
+    const inc = stepUpIncrement(lastSecs, last.rating);
+    const climb = (mult) => {
+      const scaled = Math.max(15, Math.round((inc * mult) / 15) * 15);
+      return Math.min(peakSecs, Math.max(60, lastSecs + scaled));
+    };
+    const seconds = climb(RECOVERY_PACE_MULTIPLIERS[recovery.pace] ?? 1.0);
     return {
-      seconds: bridge,
-      reason: `Bridge back toward your best (${formatTime(peakSecs)}).`,
-      kind: 'inactivity-bridge',
+      seconds,
+      reason: seconds >= peakSecs
+        ? `Back to your best (${formatTime(peakSecs)}).`
+        : `Climbing back toward your best (${formatTime(peakSecs)}).`,
+      kind: 'recovery',
       currentPeak: peakSecs,
+      pace: recovery.pace,
+      paceOptions: {
+        gentle: climb(RECOVERY_PACE_MULTIPLIERS.gentle),
+        typical: climb(RECOVERY_PACE_MULTIPLIERS.typical),
+        quick: climb(RECOVERY_PACE_MULTIPLIERS.quick),
+      },
     };
   }
 
@@ -597,14 +657,18 @@ function computeNextRehearsal(history, opts = {}) {
   }
 
   // Auto shake-up: if last 3 sessions all acceptable (1/2/unrated) AND all
-  // increasing, throw in a shorter one for unpredictability.
+  // increasing, throw in a shorter one for unpredictability. Recovery-marked
+  // sessions don't count toward the trigger: a recovery climb is increasing
+  // by design, and firing a shake-up the moment the pet re-reaches its best
+  // would undo the rebuild it just finished.
   if (sorted.length >= 4) {
     const r3 = sorted.slice(-3);
     const allIncreasing =
       r3[1].rehearsalSeconds >= r3[0].rehearsalSeconds &&
       r3[2].rehearsalSeconds >= r3[1].rehearsalSeconds;
     const allAcceptable = r3.every(s => isAcceptable(s.rating));
-    if (allIncreasing && allAcceptable) {
+    const noneRecovery = !r3.some(isRecoveryMarked);
+    if (allIncreasing && allAcceptable && noneRecovery) {
       const avg = r3.reduce((sum, s) => sum + s.rehearsalSeconds, 0) / 3;
       return {
         seconds: Math.max(60, roundDuration(avg * 0.65)),
@@ -667,7 +731,13 @@ function simulateProjection(history, goalSeconds, maxSteps = Infinity, opts = {}
         rating: 1,
         warmUps: [],
         date: new Date().toISOString(),
-        ...(next.kind === 'inactivity' ? { interpretedAs: 'inactivity-recovery' } : {}),
+        // Mark simulated recovery sessions so the projection walks the
+        // real multi-session climb back to peak, not a one-step jump.
+        ...(next.kind === 'inactivity'
+          ? { interpretedAs: 'inactivity-recovery', recoveryPace: paceFromGrowth(growthIntensity) }
+          : next.kind === 'recovery'
+            ? { interpretedAs: 'recovery', recoveryPace: next.pace }
+            : {}),
       },
     ];
   }
@@ -1399,8 +1469,8 @@ const HOME_KIND_META = {
   'repeat':            { Icon: RotateCcw,    label: 'repeat',          color: 'var(--amber)' },
   'verify-peak':       { Icon: Target,       label: 'verify best',     color: 'var(--clay)' },
   'fresh':             { Icon: Play,         label: 'first session',   color: 'var(--ink-muted)' },
-  'inactivity':        { Icon: CalendarIcon, label: 'ease back',       color: 'var(--brick)' },
-  'inactivity-bridge': { Icon: CalendarIcon, label: 'bridge',          color: 'var(--amber)' },
+  'inactivity':        { Icon: CalendarIcon, label: 'welcome back',    color: 'var(--brick)' },
+  'recovery':          { Icon: CalendarIcon, label: 'recovery',        color: 'var(--amber)' },
 };
 
 // Speed presets exposed via the dev tool below the chart on the home tile.
@@ -1483,7 +1553,7 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
                   {suggestion.daysSince} days since your last session.
                 </div>
                 <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-                  We've shortened your next rehearsal to {formatTime(suggestion.seconds)} to ease back in. You'll bridge back toward {formatTime(suggestion.currentPeak)} over the next session or two.
+                  You choose how to restart: ease back in at {formatTime(suggestion.seconds)} and climb back to your best, or pick up where you left off at {formatTime(suggestion.alternative.seconds)}.
                 </div>
               </div>
             </div>
@@ -1766,12 +1836,48 @@ function WarmUpPill({ value, onChange, onRemove, max = 600 }) {
 }
 
 /* =====================================================================
+   PACE SELECTOR — gentle/typical/quick pills for recovery mode. Scales
+   the climb back to the old peak after time away (replaces growth
+   intensity while a recovery is active).
+   ===================================================================== */
+const PACE_CAPTIONS = {
+  gentle: 'Smaller steps on the way back.',
+  typical: 'Steady steps on the way back.',
+  quick: 'Bigger steps on the way back.',
+};
+
+function PaceSelector({ value, onChange }) {
+  return (
+    <div>
+      <div className="flex items-center gap-2">
+        {['gentle', 'typical', 'quick'].map(p => (
+          <button
+            key={p}
+            onClick={() => onChange(p)}
+            className="pill px-3.5 py-1.5 text-xs capitalize"
+            style={value === p
+              ? { borderColor: 'var(--clay)', color: 'var(--clay)', fontWeight: 600 }
+              : { color: 'var(--ink-soft)' }}
+            aria-pressed={value === p}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+      <div className="text-xs mt-1.5" style={{ color: 'var(--ink-muted)' }}>
+        {PACE_CAPTIONS[value] || ''}
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
    SETUP
    ===================================================================== */
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
                  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
-                 warmUpsOnly = false, petName = '' }) {
+                 warmUpsOnly = false, petName = '', growthIntensity = 'typical' }) {
   // Suggestions come off roundDuration's 15s grid, so the wheels (h/m
   // plus quarter-minute seconds) represent them exactly.
   const [goalSeconds, setGoalSeconds] = useState(suggestion.seconds);
@@ -1784,6 +1890,13 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   // prior failed session as a regression (which lowers DP).
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
+  // Welcome-back choice (after 7+ days away): ease back in (default) or
+  // pick up where the user left off. Recovery pace scales the climb back
+  // to the old peak; mid-recovery it defaults to the pace in effect.
+  const isInactivityChoice = suggestion.kind === 'inactivity' && suggestion.alternative;
+  const isRecoveryClimb = suggestion.kind === 'recovery';
+  const [easeBack, setEaseBack] = useState(true);
+  const [recoveryPace, setRecoveryPace] = useState(suggestion.pace || paceFromGrowth(growthIntensity));
 
   const choosePeakOption = () => {
     setGoalSeconds(suggestion.seconds);
@@ -1798,6 +1911,30 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
       kind: suggestion.alternative.kind,
     });
     setRecalibrate(true);
+  };
+
+  const chooseEaseBack = () => {
+    setGoalSeconds(suggestion.seconds);
+    setCurrentSuggestion(suggestion);
+    setEaseBack(true);
+  };
+  const choosePickUp = () => {
+    setGoalSeconds(suggestion.alternative.seconds);
+    setCurrentSuggestion({
+      seconds: suggestion.alternative.seconds,
+      reason: suggestion.alternative.reason,
+      kind: suggestion.alternative.kind,
+    });
+    setEaseBack(false);
+  };
+  // Mid-recovery the suggestion precomputes the climb at every pace, so
+  // switching pace updates the pre-filled duration without re-deriving
+  // algorithm math here.
+  const changePace = (p) => {
+    setRecoveryPace(p);
+    if (isRecoveryClimb && suggestion.paceOptions) {
+      setGoalSeconds(suggestion.paceOptions[p]);
+    }
   };
 
   const goalValid = goalSeconds > 0;
@@ -1843,7 +1980,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
     'verify-peak':       { Icon: Target,       color: 'var(--clay)' },
     'fresh':             { Icon: Play,         color: 'var(--ink-muted)' },
     'inactivity':        { Icon: CalendarIcon, color: 'var(--brick)' },
-    'inactivity-bridge': { Icon: CalendarIcon, color: 'var(--amber)' },
+    'recovery':          { Icon: CalendarIcon, color: 'var(--amber)' },
   }[currentSuggestion.kind] || { Icon: TrendingUp, color: 'var(--ink-muted)' };
   const { Icon: KindIcon, color: kindColor } = kindMeta;
 
@@ -1918,10 +2055,78 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             </div>
           </div>
         )}
+        {!warmUpsOnly && isInactivityChoice && (
+          <div className="mb-6">
+            <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--brick)', fontWeight: 500 }}>
+              Welcome back
+            </div>
+            <div className="text-sm leading-snug mb-3" style={{ color: 'var(--ink)' }}>
+              It has been {suggestion.daysSince} days since your last session. How would you like to restart?
+            </div>
+            <div className="space-y-2">
+              <button
+                onClick={chooseEaseBack}
+                className="card w-full text-left p-3 transition-all"
+                style={{
+                  borderColor: easeBack ? 'var(--clay)' : 'var(--line)',
+                  borderWidth: easeBack ? 2 : 1,
+                  padding: easeBack ? '11px' : '12px',
+                }}
+                aria-pressed={easeBack}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <CalendarIcon size={14} style={{ color: 'var(--brick)' }} />
+                  <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                    Ease back in ({formatTime(suggestion.seconds)})
+                  </span>
+                </div>
+                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+                  Start shorter to rebuild confidence, then climb back to your best ({formatTime(suggestion.currentPeak)}). You can adjust the time below.
+                </div>
+              </button>
+              <button
+                onClick={choosePickUp}
+                className="card w-full text-left p-3 transition-all"
+                style={{
+                  borderColor: !easeBack ? 'var(--clay)' : 'var(--line)',
+                  borderWidth: !easeBack ? 2 : 1,
+                  padding: !easeBack ? '11px' : '12px',
+                }}
+                aria-pressed={!easeBack}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <RotateCcw size={14} style={{ color: 'var(--amber)' }} />
+                  <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                    Pick up where you left off ({formatTime(suggestion.alternative.seconds)})
+                  </span>
+                </div>
+                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+                  Repeat your last rehearsal and continue as usual. Your best stays at {formatTime(suggestion.currentPeak)}.
+                </div>
+              </button>
+            </div>
+            {easeBack && (
+              <div className="mt-3">
+                <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                  Recovery pace
+                </div>
+                <PaceSelector value={recoveryPace} onChange={changePace} />
+              </div>
+            )}
+          </div>
+        )}
         {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
           <DurationWheels seconds={goalSeconds} onChange={setGoalSeconds} size="lg" />
-          {!isVerifyPeak && (
+          {isRecoveryClimb && (
+            <div className="mt-3">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Recovery pace
+              </div>
+              <PaceSelector value={recoveryPace} onChange={changePace} />
+            </div>
+          )}
+          {!isVerifyPeak && !isInactivityChoice && (
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
               <div className="text-xs" style={{ color: 'var(--ink-soft)' }}>
@@ -2024,7 +2229,8 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           disabled={(!warmUpsOnly && !goalValid) || warmUps.length === 0}
           onClick={() => onStart(warmUpsOnly
             ? { number: nextNumber, warmUps, rehearsalSeconds: 0, settleSeconds, notes, warmUpsOnly: true }
-            : { number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
+            : { number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind,
+                recoveryChoice: isInactivityChoice ? (easeBack ? 'ease' : 'pickup') : undefined, recoveryPace })}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
           {warmUpsOnly ? 'Begin warm-ups' : 'Begin session'}
@@ -2551,6 +2757,10 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
     onSave({
       number: session.number, date: date || null,
       rehearsalSeconds: durSeconds, warmUps, notes, rating,
+      // Carry the markers through so editing a session doesn't silently
+      // strip its regression/recovery interpretation.
+      ...(session.interpretedAs ? { interpretedAs: session.interpretedAs } : {}),
+      ...(session.recoveryPace ? { recoveryPace: session.recoveryPace } : {}),
     });
   };
 
@@ -2818,8 +3028,8 @@ const KIND_LABEL = {
   'repeat':            'repeat',
   'verify-peak':       'verify best',
   'fresh':             'start',
-  'inactivity':        'ease back',
-  'inactivity-bridge': 'bridge',
+  'inactivity':        'welcome back',
+  'recovery':          'recovery',
 };
 
 /**
@@ -3649,7 +3859,12 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
   const initialFromHistory = () =>
     [...history]
       .sort((a, b) => a.number - b.number)
-      .map(s => ({ rehearsalSeconds: s.rehearsalSeconds, rating: s.rating ?? null }));
+      .map(s => ({
+        rehearsalSeconds: s.rehearsalSeconds,
+        rating: s.rating ?? null,
+        ...(s.interpretedAs ? { interpretedAs: s.interpretedAs } : {}),
+        ...(s.recoveryPace ? { recoveryPace: s.recoveryPace } : {}),
+      }));
 
   const [scratch, setScratch] = useState(initialFromHistory);
 
@@ -3661,6 +3876,7 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
     rehearsalSeconds: s.rehearsalSeconds,
     rating: s.rating,
     ...(s.interpretedAs ? { interpretedAs: s.interpretedAs } : {}),
+    ...(s.recoveryPace ? { recoveryPace: s.recoveryPace } : {}),
   }));
 
   const peak = scratch.length > 0 ? demonstratedPeak(fullScratch) : 0;
@@ -3694,7 +3910,7 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
     : k === 'repeat' ? 'var(--amber)'
     : k === 'verify-peak' ? 'var(--clay)'
     : k === 'inactivity' ? 'var(--brick)'
-    : k === 'inactivity-bridge' ? 'var(--amber)'
+    : k === 'recovery' ? 'var(--amber)'
     : 'var(--ink-muted)';
   const kindText = (k) => KIND_LABEL[k] || k;
 
@@ -4479,17 +4695,28 @@ export default function App() {
       setHistory(updatedHistory);
       storageSetWithBackup('history', updatedHistory);
     }
-    // If the suggestion was the inactivity ease-back and the user kept
-    // it strictly below peak, tag the resulting session so the next one
-    // gets the bridge step. Skipping the mark when they bumped to/past
-    // peak avoids a stalled bridge that would just suggest peak again.
+    // Recovery marking. Choosing ease-back on the welcome-back screen
+    // (strictly below peak — bumping the wheel to or past peak means no
+    // recovery is needed) anchors recovery mode. While recovery is active,
+    // every further session at or below peak is marked 'recovery' so the
+    // climb persists across repeats, step-backs, and the exact-peak
+    // attempt (<=, so a Bad rating at peak continues recovery instead of
+    // snapping back to max(last, peak) progression). Picking "pick up
+    // where you left off" marks nothing, which cancels any prior recovery
+    // by contiguity — deliberately: it asserts no capacity was lost.
     const sortedForPeak = [...history].sort((a, b) => a.number - b.number);
     const peakNow = demonstratedPeak(sortedForPeak);
-    const isInactivityRecovery =
-      !draft.warmUpsOnly &&
-      draft.suggestionKind === 'inactivity' &&
-      peakNow > 0 &&
-      draft.rehearsalSeconds < peakNow;
+    const recoveryNow = activeRecovery(sortedForPeak);
+    let recoveryMark = null;
+    if (!draft.warmUpsOnly && peakNow > 0) {
+      if (draft.suggestionKind === 'inactivity') {
+        if (draft.recoveryChoice === 'ease' && draft.rehearsalSeconds < peakNow) {
+          recoveryMark = { interpretedAs: 'inactivity-recovery', recoveryPace: draft.recoveryPace || 'typical' };
+        }
+      } else if (recoveryNow && draft.rehearsalSeconds <= peakNow) {
+        recoveryMark = { interpretedAs: 'recovery', recoveryPace: draft.recoveryPace || recoveryNow.pace };
+      }
+    }
     const phases = buildPhases(draft.warmUps, draft.warmUpsOnly ? null : draft.rehearsalSeconds, draft.settleSeconds);
     const session = {
       number: draft.number,
@@ -4503,7 +4730,7 @@ export default function App() {
       pausedRemaining: null,
       completedPhases: [],
       createdAt: Date.now(),
-      ...(isInactivityRecovery ? { interpretedAs: 'inactivity-recovery' } : {}),
+      ...(recoveryMark || {}),
       ...(draft.warmUpsOnly ? { warmUpsOnly: true } : {}),
     };
     setActiveSession(session);
@@ -4568,6 +4795,7 @@ export default function App() {
       notes,
       rating,
       ...(activeSession.interpretedAs ? { interpretedAs: activeSession.interpretedAs } : {}),
+      ...(activeSession.recoveryPace ? { recoveryPace: activeSession.recoveryPace } : {}),
     };
     const newHistory = [...history, record];
     setHistory(newHistory);
@@ -4670,6 +4898,7 @@ export default function App() {
       notes: updated.notes,
       rating: updated.rating ?? null,
       ...(updated.interpretedAs ? { interpretedAs: updated.interpretedAs } : {}),
+      ...(updated.recoveryPace ? { recoveryPace: updated.recoveryPace } : {}),
     };
     let newHistory;
     if (editTarget.isNew) {
@@ -4837,6 +5066,7 @@ export default function App() {
             suggestion={autoSuggestion}
             shakeUpSuggestion={shakeUpSuggestion}
             petName={petName}
+            growthIntensity={growthIntensity}
             warmUpMaxSeconds={warmUpMaxSeconds}
             warmUpCountPref={warmUpCountPref}
             settleSeconds={settleSeconds}
