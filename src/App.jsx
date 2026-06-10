@@ -1872,12 +1872,138 @@ function PaceSelector({ value, onChange }) {
 }
 
 /* =====================================================================
+   WELCOME BACK — intermediary screen between Home and Setup after 7+
+   days away. The user chooses ease-back vs pick-up here; ease-back adds
+   the pace choice and a live preview chart of the projected climb back
+   to the old best. "Next" carries the choice into the normal Setup
+   screen via App's pendingRecovery state.
+   ===================================================================== */
+function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack, onNext }) {
+  const [easeBack, setEaseBack] = useState(true);
+  const [pace, setPace] = useState(paceFromGrowth(growthIntensity));
+
+  // Hypothetical projection for the preview: the ease-back session (assumed
+  // Great) anchors a recovery, then simulateProjection walks the climb at
+  // the chosen pace. Target is the old best, so the simulation stops there.
+  const sorted = [...history].sort((a, b) => a.number - b.number);
+  const lastNum = sorted.length ? sorted[sorted.length - 1].number : 0;
+  const anchor = {
+    number: lastNum + 1,
+    date: ymdLocal(new Date()),
+    warmUps: [],
+    notes: '',
+    rehearsalSeconds: suggestion.seconds,
+    rating: 1,
+    interpretedAs: 'inactivity-recovery',
+    recoveryPace: pace,
+  };
+  const climb = simulateProjection([...sorted, anchor], suggestion.currentPeak, Infinity, { growthIntensity });
+  const preview = [
+    { number: anchor.number, seconds: suggestion.seconds, kind: 'inactivity', reason: '' },
+    ...climb,
+  ];
+
+  return (
+    <div className="fade-up flex flex-col flex-1 min-h-0">
+      <TopBar
+        title="WELCOME BACK"
+        left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
+      />
+      <div className="flex-1 min-h-0 px-6 pb-24 overflow-y-auto">
+        <div className="text-sm leading-snug mb-4" style={{ color: 'var(--ink)' }}>
+          It has been {suggestion.daysSince} days since your last session. How would you like to restart?
+        </div>
+        <div className="space-y-2">
+          <button
+            onClick={() => setEaseBack(true)}
+            className="card w-full text-left p-3 transition-all"
+            style={{
+              borderColor: easeBack ? 'var(--clay)' : 'var(--line)',
+              borderWidth: easeBack ? 2 : 1,
+              padding: easeBack ? '11px' : '12px',
+            }}
+            aria-pressed={easeBack}
+          >
+            <div className="flex items-center gap-2 mb-1">
+              <CalendarIcon size={14} style={{ color: 'var(--brick)' }} />
+              <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                Ease back in ({formatTime(suggestion.seconds)})
+              </span>
+            </div>
+            <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+              Start shorter to rebuild confidence, then climb back to your best ({formatTime(suggestion.currentPeak)}).
+            </div>
+          </button>
+          <button
+            onClick={() => setEaseBack(false)}
+            className="card w-full text-left p-3 transition-all"
+            style={{
+              borderColor: !easeBack ? 'var(--clay)' : 'var(--line)',
+              borderWidth: !easeBack ? 2 : 1,
+              padding: !easeBack ? '11px' : '12px',
+            }}
+            aria-pressed={!easeBack}
+          >
+            <div className="flex items-center gap-2 mb-1">
+              <RotateCcw size={14} style={{ color: 'var(--amber)' }} />
+              <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                Pick up where you left off ({formatTime(suggestion.alternative.seconds)})
+              </span>
+            </div>
+            <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+              Repeat your last rehearsal and continue as usual. Your best stays at {formatTime(suggestion.currentPeak)}.
+            </div>
+          </button>
+        </div>
+        {easeBack && (
+          <div className="fade-up">
+            <div className="mt-5 mb-5">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Recovery pace
+              </div>
+              <PaceSelector value={pace} onChange={setPace} />
+            </div>
+            <div className="card p-4">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                The road back
+              </div>
+              <ProgressionChart
+                history={history}
+                goalSeconds={suggestion.currentPeak}
+                projection={preview}
+                compact
+                height={170}
+                historyTake={3}
+                showTitle={false}
+                animationSpeed="fast"
+              />
+              <div className="text-xs mt-2" style={{ color: 'var(--ink-soft)' }}>
+                About {preview.length} sessions back to your best ({formatTime(suggestion.currentPeak)}), if each one goes well. The dashed line marks your best.
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
+        <button
+          onClick={() => onNext(easeBack ? 'ease' : 'pickup', pace)}
+          className="btn-primary w-full py-4 rounded-full text-base"
+        >
+          Next
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
    SETUP
    ===================================================================== */
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
                  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
-                 warmUpsOnly = false, petName = '', growthIntensity = 'typical' }) {
+                 warmUpsOnly = false, petName = '', growthIntensity = 'typical',
+                 recoveryChoice = null, initialRecoveryPace = null }) {
   // Suggestions come off roundDuration's 15s grid, so the wheels (h/m
   // plus quarter-minute seconds) represent them exactly.
   const [goalSeconds, setGoalSeconds] = useState(suggestion.seconds);
@@ -1890,13 +2016,13 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   // prior failed session as a regression (which lowers DP).
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
-  // Welcome-back choice (after 7+ days away): ease back in (default) or
-  // pick up where the user left off. Recovery pace scales the climb back
-  // to the old peak; mid-recovery it defaults to the pace in effect.
-  const isInactivityChoice = suggestion.kind === 'inactivity' && suggestion.alternative;
+  // Recovery pace scales the climb back to the old peak. The welcome-back
+  // screen (before Setup) supplies initialRecoveryPace for the ease-back
+  // flow; mid-recovery the suggestion carries the pace in effect.
   const isRecoveryClimb = suggestion.kind === 'recovery';
-  const [easeBack, setEaseBack] = useState(true);
-  const [recoveryPace, setRecoveryPace] = useState(suggestion.pace || paceFromGrowth(growthIntensity));
+  const [recoveryPace, setRecoveryPace] = useState(
+    initialRecoveryPace || suggestion.pace || paceFromGrowth(growthIntensity)
+  );
 
   const choosePeakOption = () => {
     setGoalSeconds(suggestion.seconds);
@@ -1913,20 +2039,6 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
     setRecalibrate(true);
   };
 
-  const chooseEaseBack = () => {
-    setGoalSeconds(suggestion.seconds);
-    setCurrentSuggestion(suggestion);
-    setEaseBack(true);
-  };
-  const choosePickUp = () => {
-    setGoalSeconds(suggestion.alternative.seconds);
-    setCurrentSuggestion({
-      seconds: suggestion.alternative.seconds,
-      reason: suggestion.alternative.reason,
-      kind: suggestion.alternative.kind,
-    });
-    setEaseBack(false);
-  };
   // Mid-recovery the suggestion precomputes the climb at every pace, so
   // switching pace updates the pre-filled duration without re-deriving
   // algorithm math here.
@@ -2055,66 +2167,6 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             </div>
           </div>
         )}
-        {!warmUpsOnly && isInactivityChoice && (
-          <div className="mb-6">
-            <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--brick)', fontWeight: 500 }}>
-              Welcome back
-            </div>
-            <div className="text-sm leading-snug mb-3" style={{ color: 'var(--ink)' }}>
-              It has been {suggestion.daysSince} days since your last session. How would you like to restart?
-            </div>
-            <div className="space-y-2">
-              <button
-                onClick={chooseEaseBack}
-                className="card w-full text-left p-3 transition-all"
-                style={{
-                  borderColor: easeBack ? 'var(--clay)' : 'var(--line)',
-                  borderWidth: easeBack ? 2 : 1,
-                  padding: easeBack ? '11px' : '12px',
-                }}
-                aria-pressed={easeBack}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <CalendarIcon size={14} style={{ color: 'var(--brick)' }} />
-                  <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Ease back in ({formatTime(suggestion.seconds)})
-                  </span>
-                </div>
-                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-                  Start shorter to rebuild confidence, then climb back to your best ({formatTime(suggestion.currentPeak)}). You can adjust the time below.
-                </div>
-              </button>
-              <button
-                onClick={choosePickUp}
-                className="card w-full text-left p-3 transition-all"
-                style={{
-                  borderColor: !easeBack ? 'var(--clay)' : 'var(--line)',
-                  borderWidth: !easeBack ? 2 : 1,
-                  padding: !easeBack ? '11px' : '12px',
-                }}
-                aria-pressed={!easeBack}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <RotateCcw size={14} style={{ color: 'var(--amber)' }} />
-                  <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Pick up where you left off ({formatTime(suggestion.alternative.seconds)})
-                  </span>
-                </div>
-                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-                  Repeat your last rehearsal and continue as usual. Your best stays at {formatTime(suggestion.currentPeak)}.
-                </div>
-              </button>
-            </div>
-            {easeBack && (
-              <div className="mt-3">
-                <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
-                  Recovery pace
-                </div>
-                <PaceSelector value={recoveryPace} onChange={changePace} />
-              </div>
-            )}
-          </div>
-        )}
         {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
           <DurationWheels seconds={goalSeconds} onChange={setGoalSeconds} size="lg" />
@@ -2126,7 +2178,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
               <PaceSelector value={recoveryPace} onChange={changePace} />
             </div>
           )}
-          {!isVerifyPeak && !isInactivityChoice && (
+          {!isVerifyPeak && (
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
               <div className="text-xs" style={{ color: 'var(--ink-soft)' }}>
@@ -2230,7 +2282,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           onClick={() => onStart(warmUpsOnly
             ? { number: nextNumber, warmUps, rehearsalSeconds: 0, settleSeconds, notes, warmUpsOnly: true }
             : { number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind,
-                recoveryChoice: isInactivityChoice ? (easeBack ? 'ease' : 'pickup') : undefined, recoveryPace })}
+                recoveryChoice: recoveryChoice ?? undefined, recoveryPace })}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
           {warmUpsOnly ? 'Begin warm-ups' : 'Begin session'}
@@ -4679,7 +4731,14 @@ export default function App() {
     setView('home');
   };
 
-  const handleStartSetup = () => setView('setup');
+  // Welcome-back flow: after 7+ days away the Start CTA routes through an
+  // intermediary choice screen. Its outcome (ease vs pick-up + pace) lives
+  // here transiently so Setup can pre-fill, then clears on Begin/back.
+  const [pendingRecovery, setPendingRecovery] = useState(null);
+  const handleStartSetup = () => {
+    setPendingRecovery(null);
+    setView(autoSuggestion.kind === 'inactivity' ? 'welcome-back' : 'setup');
+  };
 
   const handleBeginSession = (draft) => {
     // If the user picked "recalibrate" on the verify-peak dialog, mark
@@ -4709,14 +4768,18 @@ export default function App() {
     const recoveryNow = activeRecovery(sortedForPeak);
     let recoveryMark = null;
     if (!draft.warmUpsOnly && peakNow > 0) {
-      if (draft.suggestionKind === 'inactivity') {
-        if (draft.recoveryChoice === 'ease' && draft.rehearsalSeconds < peakNow) {
+      if (draft.recoveryChoice === 'ease') {
+        if (draft.rehearsalSeconds < peakNow) {
           recoveryMark = { interpretedAs: 'inactivity-recovery', recoveryPace: draft.recoveryPace || 'typical' };
         }
+      } else if (draft.recoveryChoice === 'pickup') {
+        // Explicit no-mark: pick-up asserts no capacity was lost, which
+        // also cancels any prior recovery by contiguity.
       } else if (recoveryNow && draft.rehearsalSeconds <= peakNow) {
         recoveryMark = { interpretedAs: 'recovery', recoveryPace: draft.recoveryPace || recoveryNow.pace };
       }
     }
+    setPendingRecovery(null);
     const phases = buildPhases(draft.warmUps, draft.warmUpsOnly ? null : draft.rehearsalSeconds, draft.settleSeconds);
     const session = {
       number: draft.number,
@@ -5060,10 +5123,31 @@ export default function App() {
             goalSeconds={goalSeconds}
             onBack={() => setView('settings-profiles')}
           />
+        ) : view === 'welcome-back' ? (
+          <WelcomeBack
+            suggestion={autoSuggestion}
+            history={history}
+            growthIntensity={growthIntensity}
+            onBack={() => setView('home')}
+            onNext={(choice, pace) => {
+              setPendingRecovery({ choice, pace });
+              setView('setup');
+            }}
+          />
         ) : view === 'setup' ? (
           <Setup
             nextNumber={nextNumber}
-            suggestion={autoSuggestion}
+            suggestion={
+              // After the welcome-back screen, Setup gets a suggestion that
+              // reflects the choice already made there.
+              pendingRecovery && autoSuggestion.kind === 'inactivity'
+                ? (pendingRecovery.choice === 'ease'
+                    ? { ...autoSuggestion, reason: 'Easing back in after time away.', alternative: undefined }
+                    : { seconds: autoSuggestion.alternative.seconds, reason: 'Pick up where you left off.', kind: 'repeat' })
+                : autoSuggestion
+            }
+            recoveryChoice={pendingRecovery?.choice ?? null}
+            initialRecoveryPace={pendingRecovery?.pace ?? null}
             shakeUpSuggestion={shakeUpSuggestion}
             petName={petName}
             growthIntensity={growthIntensity}
@@ -5073,7 +5157,14 @@ export default function App() {
             onWarmUpMaxChange={setWarmUpMaxSeconds}
             onWarmUpCountPrefChange={setWarmUpCountPref}
             onSettleChange={setSettleSeconds}
-            onBack={() => setView('home')}
+            onBack={() => {
+              if (pendingRecovery) {
+                setPendingRecovery(null);
+                setView('welcome-back');
+              } else {
+                setView('home');
+              }
+            }}
             onStart={handleBeginSession}
           />
         ) : view === 'setup-warmups' ? (
