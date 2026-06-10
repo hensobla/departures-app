@@ -1721,7 +1721,7 @@ function WarmUpPill({ value, onChange, onRemove }) {
     <span className="pill relative inline-flex items-center gap-1.5 pl-4 pr-2.5 py-2 tabular text-sm">
       {secondsLabel(value)}
       <SecondsWheel value={value} onChange={onChange} min={0} max={600} className="wheel-overlay" ariaLabel="Warm-up duration" />
-      <button onClick={onRemove} className="btn-ghost relative z-10 p-0.5" aria-label="Remove warm-up">
+      <button onClick={onRemove} className="btn-ghost relative z-10 p-2 -m-1.5" aria-label="Remove warm-up">
         <X size={14} />
       </button>
     </span>
@@ -1767,7 +1767,9 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   const goalValid = goalSeconds > 0;
 
   const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
-  const removeWarmUp = (idx) => setWarmUps(w => (w.length <= WARMUP_MIN ? w : w.filter((_, i) => i !== idx)));
+  // Floor of 1: Begin requires at least one warm-up, and a chip whose ×
+  // silently does nothing reads as broken.
+  const removeWarmUp = (idx) => setWarmUps(w => (w.length <= 1 ? w : w.filter((_, i) => i !== idx)));
   const addWarmUp = () => setWarmUps(w => (w.length >= WARMUP_MAX ? w : [...w, 0]));
 
   // Resize the warm-up list to exactly `n`. Truncates from the tail when
