@@ -189,17 +189,13 @@ const TEST_PROFILES = [
 const WARMUP_MIN = 5;
 const WARMUP_MAX = 10;
 
-// Choices for the "max warm-up time" preference. null = auto (size-aware
-// pools decide). 120 matches the largest value any pool can produce.
-const WARMUP_MAX_TIME_OPTIONS = [
-  { value: null, label: 'Auto' },
-  { value: 15,   label: '15s' },
-  { value: 30,   label: '30s' },
-  { value: 45,   label: '45s' },
-  { value: 60,   label: '1m' },
-  { value: 90,   label: '1m 30s' },
-  { value: 120,  label: '2m' },
-];
+// Bounds for the warm-up preferences. Max warm-up time runs in 5s steps up
+// to 2min (the largest value any pool produces); null = auto. Settle time
+// between warm-ups runs in 15s steps; default matches the original fixed 1min.
+const WARMUP_MAX_TIME_CAP = 120;
+const SETTLE_MIN = 15;
+const SETTLE_MAX = 300;
+const DEFAULT_SETTLE_SECONDS = 60;
 
 /* Rating metadata — matches trainer's rating table exactly */
 const RATINGS = [
@@ -357,12 +353,12 @@ function generateWarmUps(count, rehearsalSeconds = 600, maxSeconds = null) {
   return result;
 }
 
-function buildPhases(warmUps, rehearsalSeconds) {
+function buildPhases(warmUps, rehearsalSeconds, settleSeconds = DEFAULT_SETTLE_SECONDS) {
   const phases = [];
   warmUps.forEach((duration, i) => {
     phases.push({ type: 'warmup', idx: i + 1, total: warmUps.length,
                   durationSeconds: duration, label: `Warm-up ${i + 1} of ${warmUps.length}` });
-    phases.push({ type: 'settle', durationSeconds: 60, label: 'Settle' });
+    phases.push({ type: 'settle', durationSeconds: settleSeconds, label: 'Settle' });
   });
   phases.push({ type: 'rehearsal', durationSeconds: rehearsalSeconds, label: 'Rehearsal' });
   return phases;
@@ -1640,16 +1636,110 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
 }
 
 /* =====================================================================
+   TIME WHEELS — branded duration entry backed by native <select> pickers.
+   The numerals keep the app's serif styling; tapping one opens the
+   system picker (a wheel on iOS) instead of the keyboard.
+   ===================================================================== */
+
+// "45s", "1m", "1m 30s" — compact label for seconds-scale durations.
+function secondsLabel(v) {
+  if (v < 60) return `${v}s`;
+  const m = Math.floor(v / 60), s = v % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
+// 5s steps up to 2min, 15s steps beyond — fine control where warm-ups
+// actually live without a 120-item wheel. The current value is always
+// included so off-step legacy values still display.
+function secondsOptions(min, max, value) {
+  const opts = [];
+  for (let v = min; v <= max; v += v < 120 ? 5 : 15) opts.push(v);
+  if (typeof value === 'number' && !opts.includes(value)) {
+    opts.push(value);
+    opts.sort((a, b) => a - b);
+  }
+  return opts;
+}
+
+function SecondsWheel({ value, onChange, min = 0, max = 600, allowAuto = false, className = '', style, ariaLabel }) {
+  return (
+    <select
+      value={allowAuto && value == null ? 'auto' : String(value)}
+      onChange={e => onChange(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+      className={className}
+      style={style}
+      aria-label={ariaLabel}
+    >
+      {allowAuto && <option value="auto">Auto</option>}
+      {secondsOptions(min, max, value).map(v => (
+        <option key={v} value={String(v)}>{secondsLabel(v)}</option>
+      ))}
+    </select>
+  );
+}
+
+const DURATION_WHEEL_SIZES = {
+  lg: { box: 'serif tabular text-5xl py-3 px-2 rounded-xl', width: '6.5rem', unit: 'serif text-2xl', gap: 'ml-2' },
+  md: { box: 'serif tabular text-3xl py-2 px-2 rounded-xl', width: '5rem',   unit: 'serif text-xl',  gap: 'ml-1' },
+  sm: { box: 'serif tabular text-2xl py-1 px-1 rounded-lg', width: '3.5rem', unit: 'serif text-base', gap: 'ml-1' },
+};
+
+// Hours + minutes entry, sized to match the text fields it replaces.
+function DurationWheels({ seconds, onChange, size = 'md' }) {
+  const s = DURATION_WHEEL_SIZES[size];
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return (
+    <div className="flex items-baseline gap-1 flex-wrap">
+      <select
+        value={h}
+        onChange={e => onChange(parseInt(e.target.value, 10) * 3600 + m * 60)}
+        aria-label="Hours"
+        className={`input-text wheel-select ${s.box}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>h</span>
+      <select
+        value={m}
+        onChange={e => onChange(h * 3600 + parseInt(e.target.value, 10) * 60)}
+        aria-label="Minutes"
+        className={`input-text wheel-select ${s.box} ${s.gap}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {Array.from({ length: 60 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>m</span>
+    </div>
+  );
+}
+
+// A warm-up pill whose number opens the system picker; the × removes it.
+function WarmUpPill({ value, onChange, onRemove }) {
+  return (
+    <span className="pill relative inline-flex items-center gap-1.5 pl-4 pr-2.5 py-2 tabular text-sm">
+      {secondsLabel(value)}
+      <SecondsWheel value={value} onChange={onChange} min={0} max={600} className="wheel-overlay" ariaLabel="Warm-up duration" />
+      <button onClick={onRemove} className="btn-ghost relative z-10 p-0.5" aria-label="Remove warm-up">
+        <X size={14} />
+      </button>
+    </span>
+  );
+}
+
+/* =====================================================================
    SETUP
    ===================================================================== */
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
-                 warmUpMaxSeconds, warmUpCountPref, onWarmUpMaxChange, onWarmUpCountPrefChange }) {
-  const [hDraft, setHDraft] = useState(String(Math.floor(suggestion.seconds / 3600)));
-  const [mDraft, setMDraft] = useState(String(Math.floor((suggestion.seconds % 3600) / 60)));
+                 warmUpMaxSeconds, warmUpCountPref, settleSeconds,
+                 onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange }) {
+  // Wheels work in whole minutes, so the editable goal starts at the
+  // suggestion floored to the minute (matching what the wheels display).
+  const [goalSeconds, setGoalSeconds] = useState(Math.floor(suggestion.seconds / 60) * 60);
   const [currentSuggestion, setCurrentSuggestion] = useState(suggestion);
   const [warmUps, setWarmUps] = useState(() => generateWarmUps(warmUpCountPref ?? undefined, suggestion.seconds, warmUpMaxSeconds));
   const [notes, setNotes] = useState('');
-  const [editingIdx, setEditingIdx] = useState(null);
   const [showWarmUpPrefs, setShowWarmUpPrefs] = useState(false);
   // Tracks whether the user has chosen the "recalibrate" branch on the
   // verify-peak dialog. When true, starting the session will mark the
@@ -1657,18 +1747,15 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
 
-  const setDraftsFromSeconds = (seconds) => {
-    setHDraft(String(Math.floor(seconds / 3600)));
-    setMDraft(String(Math.floor((seconds % 3600) / 60)));
-  };
+  const setGoalFromSeconds = (seconds) => setGoalSeconds(Math.floor(seconds / 60) * 60);
 
   const choosePeakOption = () => {
-    setDraftsFromSeconds(suggestion.seconds);
+    setGoalFromSeconds(suggestion.seconds);
     setCurrentSuggestion(suggestion);
     setRecalibrate(false);
   };
   const chooseRecalibrateOption = () => {
-    setDraftsFromSeconds(suggestion.alternative.seconds);
+    setGoalFromSeconds(suggestion.alternative.seconds);
     setCurrentSuggestion({
       seconds: suggestion.alternative.seconds,
       reason: suggestion.alternative.reason,
@@ -1677,16 +1764,9 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
     setRecalibrate(true);
   };
 
-  // Accept empty as 0 so the fields can be cleared while editing.
-  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
-  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
-  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
-  const goalValid = goalSeconds > 0 && durH <= 23 && durM <= 59;
+  const goalValid = goalSeconds > 0;
 
-  const changeWarmUp = (idx, newValue) => {
-    const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
-    setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
-  };
+  const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
   const removeWarmUp = (idx) => setWarmUps(w => (w.length <= WARMUP_MIN ? w : w.filter((_, i) => i !== idx)));
   const addWarmUp = () => setWarmUps(w => (w.length >= WARMUP_MAX ? w : [...w, 0]));
 
@@ -1734,7 +1814,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
 
   const applyShakeUp = () => {
     if (!shakeUpSuggestion) return;
-    setDraftsFromSeconds(shakeUpSuggestion.seconds);
+    setGoalFromSeconds(shakeUpSuggestion.seconds);
     setCurrentSuggestion(shakeUpSuggestion);
   };
 
@@ -1799,24 +1879,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
         )}
         <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Hours"
-              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center"
-              style={{ fontWeight: 500, width: '6.5rem' }}
-            />
-            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Minutes"
-              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center ml-2"
-              style={{ fontWeight: 500, width: '6.5rem' }}
-            />
-            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={goalSeconds} onChange={setGoalSeconds} size="lg" />
           {!isVerifyPeak && (
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
@@ -1840,7 +1903,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             <label className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
               Warm-ups <span className="tabular tracking-normal">({warmUps.length})</span>
             </label>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-4">
               <button onClick={() => setWarmUps(generateWarmUps(warmUps.length, goalSeconds || suggestion.seconds, warmUpMaxSeconds))} className="btn-ghost text-xs flex items-center gap-1.5 py-1">
                 <Shuffle size={14} /> Shuffle
               </button>
@@ -1859,16 +1922,21 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             <div className="card p-0 mb-3 fade-up">
               <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
                 <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
-                <select
-                  value={warmUpMaxSeconds == null ? 'auto' : String(warmUpMaxSeconds)}
-                  onChange={e => changeWarmUpMax(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+                <SecondsWheel
+                  value={warmUpMaxSeconds} onChange={changeWarmUpMax}
+                  min={5} max={WARMUP_MAX_TIME_CAP} allowAuto
                   className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
-                  aria-label="Max warm-up time"
-                >
-                  {WARMUP_MAX_TIME_OPTIONS.map(o => (
-                    <option key={o.label} value={o.value == null ? 'auto' : String(o.value)}>{o.label}</option>
-                  ))}
-                </select>
+                  ariaLabel="Max warm-up time"
+                />
+              </div>
+              <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Settle between warm-ups</span>
+                <SecondsWheel
+                  value={settleSeconds} onChange={onSettleChange}
+                  min={SETTLE_MIN} max={SETTLE_MAX}
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  ariaLabel="Settle time between warm-ups"
+                />
               </div>
               <div className="flex items-center justify-between px-4 py-3">
                 <span className="text-sm" style={{ color: 'var(--ink)' }}>Number of warm-ups</span>
@@ -1887,33 +1955,15 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            {warmUps.map((v, i) =>
-              editingIdx === i ? (
-                <div key={i} className="flex items-center gap-1">
-                  <input
-                    type="number" inputMode="numeric" value={v}
-                    step={5} min={0} max={600} autoFocus
-                    onChange={e => changeWarmUp(i, e.target.value)}
-                    onBlur={() => setEditingIdx(null)}
-                    onKeyDown={e => { if (e.key === 'Enter') setEditingIdx(null); }}
-                    className="input-text tabular mono text-center w-20 py-2 rounded-full"
-                  />
-                  <button onClick={() => { removeWarmUp(i); setEditingIdx(null); }} className="btn-ghost p-1">
-                    <X size={16} />
-                  </button>
-                </div>
-              ) : (
-                <button key={i} onClick={() => setEditingIdx(i)} className="pill px-4 py-2 tabular text-sm">
-                  {v}s
-                </button>
-              )
-            )}
+            {warmUps.map((v, i) => (
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} onRemove={() => removeWarmUp(i)} />
+            ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
             </button>
           </div>
           <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
-            Tap to edit. Between each warm-up is a 1-minute settle with your dog.
+            Tap a time to edit. Between each warm-up is a {secondsLabel(settleSeconds)} settle with your dog.
           </div>
         </div>
 
@@ -1931,7 +1981,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
       <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
         <button
           disabled={!goalValid || warmUps.length === 0}
-          onClick={() => onStart({ number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
+          onClick={() => onStart({ number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
           Begin session
@@ -2437,23 +2487,16 @@ function Summary({ session, onSave, onDiscard }) {
    ===================================================================== */
 function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConfirm }) {
   const [date, setDate] = useState(session.date || '');
-  const [hDraft, setHDraft] = useState(String(Math.floor(session.rehearsalSeconds / 3600)));
-  const [mDraft, setMDraft] = useState(String(Math.floor((session.rehearsalSeconds % 3600) / 60)));
+  // Kept in raw seconds so an untouched duration round-trips exactly;
+  // the minute wheels only quantize once the user changes them.
+  const [durSeconds, setDurSeconds] = useState(session.rehearsalSeconds);
   const [warmUps, setWarmUps] = useState([...session.warmUps]);
   const [notes, setNotes] = useState(session.notes || '');
   const [rating, setRating] = useState(session.rating ?? null);
-  const [editingIdx, setEditingIdx] = useState(null);
 
-  // Accept empty as 0 so the fields can be cleared while editing.
-  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
-  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
-  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
-  const valid = goalSeconds > 0 && durH <= 23 && durM <= 59;
+  const valid = durSeconds > 0;
 
-  const changeWarmUp = (idx, newValue) => {
-    const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
-    setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
-  };
+  const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
   const removeWarmUp = (idx) => setWarmUps(w => w.filter((_, i) => i !== idx));
   const addWarmUp = () => setWarmUps(w => [...w, 0]);
 
@@ -2461,7 +2504,7 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
     if (!valid) return;
     onSave({
       number: session.number, date: date || null,
-      rehearsalSeconds: goalSeconds, warmUps, notes, rating,
+      rehearsalSeconds: durSeconds, warmUps, notes, rating,
     });
   };
 
@@ -2504,24 +2547,7 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
 
         <div className="mb-6">
           <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>Rehearsal duration</div>
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Hours"
-              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center"
-              style={{ fontWeight: 500, width: '5rem' }}
-            />
-            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Minutes"
-              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center ml-1"
-              style={{ fontWeight: 500, width: '5rem' }}
-            />
-            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={durSeconds} onChange={setDurSeconds} size="md" />
         </div>
 
         <div className="mb-6">
@@ -2529,27 +2555,9 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
             Warm-ups ({warmUps.length})
           </div>
           <div className="flex flex-wrap gap-2">
-            {warmUps.map((v, i) =>
-              editingIdx === i ? (
-                <div key={i} className="flex items-center gap-1">
-                  <input
-                    type="number" inputMode="numeric" value={v}
-                    min={0} max={600} autoFocus
-                    onChange={e => changeWarmUp(i, e.target.value)}
-                    onBlur={() => setEditingIdx(null)}
-                    onKeyDown={e => { if (e.key === 'Enter') setEditingIdx(null); }}
-                    className="input-text tabular mono text-center w-20 py-2 rounded-full"
-                  />
-                  <button onClick={() => { removeWarmUp(i); setEditingIdx(null); }} className="btn-ghost p-1">
-                    <X size={16} />
-                  </button>
-                </div>
-              ) : (
-                <button key={i} onClick={() => setEditingIdx(i)} className="pill px-4 py-2 tabular text-sm">
-                  {v}s
-                </button>
-              )
-            )}
+            {warmUps.map((v, i) => (
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} onRemove={() => removeWarmUp(i)} />
+            ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
             </button>
@@ -2594,35 +2602,22 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
    ===================================================================== */
 function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal', icon: Icon = Target }) {
   const [editing, setEditing] = useState(false);
-  const initialH = Math.floor(goalSeconds / 3600);
-  const initialM = Math.floor((goalSeconds % 3600) / 60);
-  const [hDraft, setHDraft] = useState(String(initialH));
-  const [mDraft, setMDraft] = useState(String(initialM));
+  const [draftSeconds, setDraftSeconds] = useState(goalSeconds);
 
   const startEdit = () => {
-    const h = Math.floor(goalSeconds / 3600);
-    const m = Math.floor((goalSeconds % 3600) / 60);
-    setHDraft(String(h));
-    setMDraft(String(m));
+    setDraftSeconds(goalSeconds);
     setEditing(true);
   };
   const save = async () => {
-    // Accept empty as 0 so users can edit freely without deleting the field first.
-    const h = hDraft === '' ? 0 : parseInt(hDraft, 10);
-    const m = mDraft === '' ? 0 : parseInt(mDraft, 10);
-    const valid =
-      Number.isFinite(h) && h >= 0 && h <= 23 &&
-      Number.isFinite(m) && m >= 0 && m <= 59 &&
-      (h > 0 || m > 0);
-    if (!valid) {
+    if (draftSeconds <= 0) {
       await askConfirm({
         title: 'Invalid goal',
-        message: 'Enter a positive duration. Hours 0–23, minutes 0–59.',
+        message: 'Enter a positive duration.',
         confirmLabel: 'OK', cancelLabel: ' ',
       });
       return;
     }
-    onChange(h * 3600 + m * 60);
+    onChange(draftSeconds);
     setEditing(false);
   };
   const cancel = () => { setEditing(false); };
@@ -2635,27 +2630,7 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
           {label}
         </div>
         {editing ? (
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); }}
-              autoFocus
-              aria-label="Hours"
-              className="input-text serif tabular text-2xl py-1 px-2 rounded-lg text-center"
-              style={{ fontWeight: 500, width: '3.5rem' }}
-            />
-            <span className="serif text-base" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); }}
-              aria-label="Minutes"
-              className="input-text serif tabular text-2xl py-1 px-2 rounded-lg text-center ml-1"
-              style={{ fontWeight: 500, width: '3.5rem' }}
-            />
-            <span className="serif text-base" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={draftSeconds} onChange={setDraftSeconds} size="sm" />
         ) : (
           <div className="serif tabular text-2xl" style={{ fontWeight: 500 }}>
             {formatTimeLong(goalSeconds)}
@@ -4042,6 +4017,7 @@ export default function App() {
   // 5–7 count). Set from the preferences panel on the Setup screen.
   const [warmUpMaxSeconds, setWarmUpMaxSeconds] = useState(null);
   const [warmUpCountPref, setWarmUpCountPref] = useState(null);
+  const [settleSeconds, setSettleSeconds] = useState(DEFAULT_SETTLE_SECONDS);
   // 'system' = follow OS preference (default); 'light'/'dark' = forced.
   const [themeMode, setThemeMode] = useState('system');
   // Default to 'fast' so the reveal feels snappy on the home tile; users
@@ -4140,12 +4116,17 @@ export default function App() {
       if (['off', 'slow', 'medium', 'fast'].includes(settings.chartAnimSpeed)) {
         setChartAnimSpeed(settings.chartAnimSpeed);
       }
-      if (WARMUP_MAX_TIME_OPTIONS.some(o => o.value === settings.warmUpMaxSeconds)) {
+      if (typeof settings.warmUpMaxSeconds === 'number'
+          && settings.warmUpMaxSeconds >= 5 && settings.warmUpMaxSeconds <= WARMUP_MAX_TIME_CAP) {
         setWarmUpMaxSeconds(settings.warmUpMaxSeconds);
       }
       if (typeof settings.warmUpCount === 'number'
           && settings.warmUpCount >= WARMUP_MIN && settings.warmUpCount <= WARMUP_MAX) {
         setWarmUpCountPref(settings.warmUpCount);
+      }
+      if (typeof settings.settleSeconds === 'number'
+          && settings.settleSeconds >= SETTLE_MIN && settings.settleSeconds <= SETTLE_MAX) {
+        setSettleSeconds(settings.settleSeconds);
       }
     }
 
@@ -4197,8 +4178,9 @@ export default function App() {
       chartAnimSpeed,
       warmUpMaxSeconds,
       warmUpCount: warmUpCountPref,
+      settleSeconds,
     });
-  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, loaded]);
+  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, settleSeconds, loaded]);
 
   // Apply themeMode to <html data-theme>. CSS does the rest:
   //   - 'system' → no attribute → :root + prefers-color-scheme media query
@@ -4291,7 +4273,7 @@ export default function App() {
       draft.suggestionKind === 'inactivity' &&
       peakNow > 0 &&
       draft.rehearsalSeconds < peakNow;
-    const phases = buildPhases(draft.warmUps, draft.rehearsalSeconds);
+    const phases = buildPhases(draft.warmUps, draft.rehearsalSeconds, draft.settleSeconds);
     const session = {
       number: draft.number,
       warmUps: draft.warmUps,
@@ -4621,8 +4603,10 @@ export default function App() {
             shakeUpSuggestion={shakeUpSuggestion}
             warmUpMaxSeconds={warmUpMaxSeconds}
             warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
             onWarmUpMaxChange={setWarmUpMaxSeconds}
             onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
             onBack={() => setView('home')}
             onStart={handleBeginSession}
           />
