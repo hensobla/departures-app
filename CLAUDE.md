@@ -206,7 +206,7 @@ The persisted user pref (`notificationsEnabledRaw`) is preserved so flipping the
 
 ### Copy style (user-facing strings)
 - **No em-dashes (—) in user-facing copy.** Use a period, comma, colon, or the "·" separator instead. (Em-dashes in code comments are fine; the "—" empty-value placeholder glyphs in `formatDate` and the peak displays are also fine — those are dashes-as-data, not prose.)
-- **Don't assume the dog's sex.** Use the pet's name (`petName` in settings, threaded as a prop) with a neutral fallback like "your dog". Never he/him/she/her. Example: `` `${petName || 'Your dog'}'s best…` ``.
+- **Don't assume the pet's sex or species.** Copy says "pet", not "dog". Use the pet's name (`petName` in settings, threaded as a prop) with the neutral fallback "your pet". Never he/him/she/her. Example: `` `${petName || 'Your pet'}'s best…` ``.
 - The History view is user-facing titled **PERFORMANCE** ("View performance" CTA on Home); the component/view name stays `HistoryView`/`'history'` internally.
 
 ### Branch workflow

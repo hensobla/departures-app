@@ -379,7 +379,7 @@ function phaseCue(phase) {
       ? 'Step outside, then come right back in'
       : 'Step outside';
   }
-  if (phase.type === 'settle') return 'Back inside, be with your dog';
+  if (phase.type === 'settle') return 'Back inside, be with your pet';
   if (phase.type === 'rehearsal') return 'Leave for the full rehearsal';
   return '';
 }
@@ -1988,7 +1988,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             </button>
           </div>
           <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
-            Tap a time to edit. Between each warm-up is a {secondsLabel(settleSeconds)} settle with your dog.
+            Tap a time to edit. Between each warm-up is a {secondsLabel(settleSeconds)} settle with your pet.
           </div>
         </div>
 
@@ -1998,7 +1998,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           </div>
           <textarea
             value={notes} onChange={e => setNotes(e.target.value)}
-            rows={3} placeholder={`How's ${petName || 'your dog'} doing today?`}
+            rows={3} placeholder={`How's ${petName || 'your pet'} doing today?`}
             className="input-text w-full p-3 rounded-xl text-sm resize-none"
           />
         </div>}
@@ -2693,7 +2693,7 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
 }
 
 /* =====================================================================
-   PEAK + GOAL CARD — History header. Shows the dog's current best and
+   PEAK + GOAL CARD — History header. Shows the pet's current best and
    the (editable) goal as the two ends of one progress bar, so the
    relationship between them is the visualization itself.
    ===================================================================== */
@@ -2775,7 +2775,7 @@ function PeakGoalCard({ history, goalSeconds, onChange, askConfirm, petName = ''
             {reached
               ? 'Best has reached the goal. Set a higher one if you like.'
               : peak > 0
-                ? `${petName || 'Your dog'}'s best is ${percent}% of the way to the goal.`
+                ? `${petName || 'Your pet'}'s best is ${percent}% of the way to the goal.`
                 : 'Rate a session Great or Good to set a best.'}
           </div>
         </>
@@ -3295,7 +3295,7 @@ const GROWTH_OPTIONS = [
     emoji: '🐢',
     label: 'Slow',
     sub: 'Smaller steps, easier wins',
-    desc: "Each step up adds about half as much time as typical. Good if your dog is still new to practice, or you want to feel extra-confident before each increase.",
+    desc: "Each step up adds about half as much time as typical. Good if your pet is still new to practice, or you want to feel extra-confident before each increase.",
   },
   {
     id: 'typical',
@@ -3309,7 +3309,7 @@ const GROWTH_OPTIONS = [
     emoji: '🚀',
     label: 'Fast',
     sub: 'Bigger jumps between sessions',
-    desc: "About 1.5× the typical increment. Use if your dog is consistently rating Great and progress feels slower than it should.",
+    desc: "About 1.5× the typical increment. Use if your pet is consistently rating Great and progress feels slower than it should.",
   },
 ];
 
@@ -3322,6 +3322,8 @@ const THEME_OPTIONS = [
 function SettingsView({
   volume, notificationsEnabled, growthIntensity, themeMode, notifPermission,
   petName, onPetNameChange,
+  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
+  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
   onVolumeChange, onNotificationsChange, onGrowthIntensityChange, onThemeModeChange,
   onPreviewSound, onTestNotification, onOpenTestProfiles, onBack,
 }) {
@@ -3348,12 +3350,12 @@ function SettingsView({
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
 
         {/* Pet name. Personalizes copy across the app; when empty the
-            copy falls back to neutral phrasing ("your dog"). */}
+            copy falls back to neutral phrasing ("your pet"). */}
         <div className="card p-4 mb-4">
           <div className="flex items-center gap-2 mb-3">
             <Heart size={16} style={{ color: 'var(--ink-muted)' }} />
             <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
-              Your dog
+              Your pet
             </div>
           </div>
           <div className="text-sm mb-2" style={{ color: 'var(--ink)' }}>Name</div>
@@ -3367,7 +3369,53 @@ function SettingsView({
             className="input-text w-full py-2.5 px-3 rounded-xl text-sm"
           />
           <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
-            Used to personalize the app. Leave blank and the app says "your dog" instead.
+            Used to personalize the app. Leave blank and the app says "your pet" instead.
+          </div>
+        </div>
+
+        {/* Warm-up preferences. Same state as the panel on the session
+            start screen; both write through to the persisted settings. */}
+        <div className="card p-4 mb-4">
+          <div className="flex items-center gap-2 mb-1">
+            <SlidersHorizontal size={16} style={{ color: 'var(--ink-muted)' }} />
+            <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Warm-ups
+            </div>
+          </div>
+          <div className="text-xs mb-2" style={{ color: 'var(--ink-muted)' }}>
+            Defaults for every session. Also editable from the session start screen.
+          </div>
+          <div className="flex items-center justify-between py-2.5" style={{ borderBottom: '1px solid var(--line)' }}>
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
+            <SecondsWheel
+              value={warmUpMaxSeconds} onChange={onWarmUpMaxChange}
+              min={30} max={WARMUP_MAX_TIME_CAP} step={30} allowAuto
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              ariaLabel="Max warm-up time"
+            />
+          </div>
+          <div className="flex items-center justify-between py-2.5" style={{ borderBottom: '1px solid var(--line)' }}>
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Settle between warm-ups</span>
+            <SecondsWheel
+              value={settleSeconds} onChange={onSettleChange}
+              min={SETTLE_MIN} max={SETTLE_MAX} step={30}
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              ariaLabel="Settle time between warm-ups"
+            />
+          </div>
+          <div className="flex items-center justify-between pt-2.5">
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Number of warm-ups</span>
+            <select
+              value={warmUpCountPref == null ? 'auto' : String(warmUpCountPref)}
+              onChange={e => onWarmUpCountPrefChange(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              aria-label="Number of warm-ups"
+            >
+              <option value="auto">Auto</option>
+              {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
+                <option key={n} value={String(n)}>{n}</option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -3955,19 +4003,19 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
       key: 'welcome',
       title: 'A calm goodbye, one rehearsal at a time.',
       body:
-        "This app helps you guide your dog through separation anxiety with short, low-stress practice departures. You'll work in small steps, watch the wins add up, and end up with a dog who's okay being home alone.",
+        "This app helps you guide your pet through separation anxiety with short, low-stress practice departures. You'll work in small steps, watch the wins add up, and end up with a pet who's okay being home alone.",
     },
     {
       key: 'flow',
       title: 'Step out, come back, breathe, repeat.',
       body:
-        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your dog. After the warm-ups comes one longer rehearsal: same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
+        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your pet. After the warm-ups comes one longer rehearsal: same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
     },
     {
       key: 'rating',
       title: 'Be honest. The rating shapes what comes next.',
       body:
-        "After each rehearsal, pick a rating based on how much your dog barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much. Ease back, no guilt.",
+        "After each rehearsal, pick a rating based on how much your pet barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much. Ease back, no guilt.",
       ratings: true,
     },
     {
@@ -3976,8 +4024,8 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
         ? 'Where you are, and where you want to go.'
         : 'Pick a duration to build toward.',
       body: showInitialBest
-        ? "Two numbers shape your sessions: how long your dog can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime by tapping the i in the top corner of the home screen to revisit this guide."
-        : "Your goal is how long you ultimately want your dog to be okay alone. An hour is a good starting target. You can change this any time from the Performance screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
+        ? "Two numbers shape your sessions: how long your pet can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime by tapping the i in the top corner of the home screen to revisit this guide."
+        : "Your goal is how long you ultimately want your pet to be okay alone. An hour is a good starting target. You can change this any time from the Performance screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
     },
   ];
 
@@ -4101,7 +4149,7 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
                   <div className="flex items-center justify-center" style={{ width: 16, height: 16, background: 'var(--bg-warm)', borderLeft: '3px solid var(--sage)', borderRadius: 4 }}>
                     <Heart size={9} style={{ color: 'var(--sage)' }} />
                   </div>
-                  <span>Stay calm with your dog.</span>
+                  <span>Stay calm with your pet.</span>
                 </div>
               </div>
             </div>
@@ -4736,6 +4784,12 @@ export default function App() {
             notifPermission={notifPermission}
             petName={petName}
             onPetNameChange={setPetName}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
             onVolumeChange={setVolume}
             onNotificationsChange={handleNotificationsChange}
             onGrowthIntensityChange={setGrowthIntensity}
