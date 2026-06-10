@@ -6,7 +6,7 @@ import {
   Pencil, Trash2, Plus, Target, TrendingUp, TrendingDown, Info,
   DoorOpen, Heart, Share, MoreVertical, Settings as SettingsIcon,
   Bell, BellOff, Gauge, Calendar as CalendarIcon,
-  Sun, Moon, Monitor, List
+  Sun, Moon, Monitor, List, SlidersHorizontal
 } from 'lucide-react';
 import tipsCsv from './tips.csv?raw';
 
@@ -189,6 +189,18 @@ const TEST_PROFILES = [
 const WARMUP_MIN = 5;
 const WARMUP_MAX = 10;
 
+// Choices for the "max warm-up time" preference. null = auto (size-aware
+// pools decide). 120 matches the largest value any pool can produce.
+const WARMUP_MAX_TIME_OPTIONS = [
+  { value: null, label: 'Auto' },
+  { value: 15,   label: '15s' },
+  { value: 30,   label: '30s' },
+  { value: 45,   label: '45s' },
+  { value: 60,   label: '1m' },
+  { value: 90,   label: '1m 30s' },
+  { value: 120,  label: '2m' },
+];
+
 /* Rating metadata — matches trainer's rating table exactly */
 const RATINGS = [
   { num: 1, label: 'Great', desc: 'No barking',                              color: 'var(--sage)' },
@@ -283,30 +295,42 @@ function buildSessionDaySet(history) {
 // rehearsal is disproportionate. Long rehearsals (>40 min) stretch up to
 // 2 min, since at that scale the dog handles brief disconnects easily and
 // the build-up needs more contrast to feel different from the main event.
-function warmUpPools(rehearsalSeconds) {
+function warmUpPools(rehearsalSeconds, maxSeconds = null) {
+  let pools;
   if (rehearsalSeconds < 300) {
-    return { shortVals: [5, 10], longVals: [15, 20, 25] };
+    pools = { shortVals: [5, 10], longVals: [15, 20, 25] };
+  } else if (rehearsalSeconds > 2400) {
+    pools = { shortVals: [15, 20, 30, 40, 50], longVals: [60, 75, 90, 105, 120] };
+  } else {
+    pools = { shortVals: [5, 10, 15, 20], longVals: [25, 30, 35, 40, 45, 50, 55] };
   }
-  if (rehearsalSeconds > 2400) {
-    return { shortVals: [15, 20, 30, 40, 50], longVals: [60, 75, 90, 105, 120] };
-  }
-  return { shortVals: [5, 10, 15, 20], longVals: [25, 30, 35, 40, 45, 50, 55] };
+  if (typeof maxSeconds !== 'number' || maxSeconds <= 0) return pools;
+  // User-set cap: drop values above it. A pool emptied by the cap falls
+  // back to whatever survives overall, so generation always has values.
+  const surviving = [...pools.shortVals, ...pools.longVals].filter(v => v <= maxSeconds);
+  if (surviving.length === 0) surviving.push(Math.max(5, maxSeconds));
+  const shortVals = pools.shortVals.filter(v => v <= maxSeconds);
+  const longVals = pools.longVals.filter(v => v <= maxSeconds);
+  return {
+    shortVals: shortVals.length ? shortVals : surviving,
+    longVals: longVals.length ? longVals : surviving,
+  };
 }
 
-function pickWarmUpValue(rehearsalSeconds) {
-  const { shortVals, longVals } = warmUpPools(rehearsalSeconds);
+function pickWarmUpValue(rehearsalSeconds, maxSeconds = null) {
+  const { shortVals, longVals } = warmUpPools(rehearsalSeconds, maxSeconds);
   const pool = Math.random() < 0.4 ? shortVals : longVals;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-function generateWarmUps(count, rehearsalSeconds = 600) {
+function generateWarmUps(count, rehearsalSeconds = 600, maxSeconds = null) {
   // Default to a small randomized count so the first session feels fresh
   // each time. Callers (e.g. Shuffle) pass an explicit count to preserve
   // the user's chosen length.
   const total = typeof count === 'number'
     ? Math.max(1, count)
     : 5 + Math.floor(Math.random() * 3);
-  const { shortVals, longVals } = warmUpPools(rehearsalSeconds);
+  const { shortVals, longVals } = warmUpPools(rehearsalSeconds, maxSeconds);
   const result = [0];
   for (let i = 0; i < total - 1; i++) {
     const pool = Math.random() < 0.4 ? shortVals : longVals;
@@ -314,7 +338,8 @@ function generateWarmUps(count, rehearsalSeconds = 600) {
   }
   // For >40min rehearsals, ensure the warm-up mix actually contains both
   // sub-1min and 1+ min values rather than ending up homogeneous by chance.
-  if (rehearsalSeconds > 2400 && total >= 3) {
+  // Skipped when a user cap keeps the pool below 1 min — no long values exist.
+  if (rehearsalSeconds > 2400 && total >= 3 && (typeof maxSeconds !== 'number' || maxSeconds >= 60)) {
     const hasLong = result.slice(1).some(v => v >= 60);
     const hasShort = result.slice(1).some(v => v > 0 && v < 60);
     if (!hasLong) {
@@ -1617,13 +1642,15 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
 /* =====================================================================
    SETUP
    ===================================================================== */
-function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
+function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
+                 warmUpMaxSeconds, warmUpCountPref, onWarmUpMaxChange, onWarmUpCountPrefChange }) {
   const [hDraft, setHDraft] = useState(String(Math.floor(suggestion.seconds / 3600)));
   const [mDraft, setMDraft] = useState(String(Math.floor((suggestion.seconds % 3600) / 60)));
   const [currentSuggestion, setCurrentSuggestion] = useState(suggestion);
-  const [warmUps, setWarmUps] = useState(() => generateWarmUps(undefined, suggestion.seconds));
+  const [warmUps, setWarmUps] = useState(() => generateWarmUps(warmUpCountPref ?? undefined, suggestion.seconds, warmUpMaxSeconds));
   const [notes, setNotes] = useState('');
   const [editingIdx, setEditingIdx] = useState(null);
+  const [showWarmUpPrefs, setShowWarmUpPrefs] = useState(false);
   // Tracks whether the user has chosen the "recalibrate" branch on the
   // verify-peak dialog. When true, starting the session will mark the
   // prior failed session as a regression (which lowers DP).
@@ -1674,10 +1701,22 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
       if (prev.length > target) return prev.slice(0, target);
       const next = [...prev];
       while (next.length < target) {
-        next.push(pickWarmUpValue(sizeRef));
+        next.push(pickWarmUpValue(sizeRef, warmUpMaxSeconds));
       }
       return next;
     });
+  };
+
+  // Preference changes persist (via the onWarmUp*Change props) and take
+  // effect on the current draft immediately: a new max regenerates the
+  // list at its current length; a new count resizes it.
+  const changeWarmUpMax = (max) => {
+    onWarmUpMaxChange(max);
+    setWarmUps(prev => generateWarmUps(prev.length, goalSeconds || suggestion.seconds, max));
+  };
+  const changeWarmUpCountPref = (n) => {
+    onWarmUpCountPrefChange(n);
+    if (typeof n === 'number') setWarmUpCount(n);
   };
 
   // Icon + accent color for suggestion kind
@@ -1798,23 +1837,55 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
 
         <div className="mb-8">
           <div className="flex items-center justify-between mb-3">
-            <label className="text-xs tracking-widest uppercase flex items-center gap-2" style={{ color: 'var(--ink-muted)' }}>
-              <span>Warm-ups</span>
-              <select
-                value={Math.max(WARMUP_MIN, Math.min(WARMUP_MAX, warmUps.length))}
-                onChange={e => setWarmUpCount(parseInt(e.target.value, 10))}
-                className="input-text tabular text-xs tracking-normal py-1 pl-2 pr-1 rounded-md"
-                aria-label="Number of warm-ups"
-              >
-                {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
+            <label className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Warm-ups <span className="tabular tracking-normal">({warmUps.length})</span>
             </label>
-            <button onClick={() => setWarmUps(generateWarmUps(warmUps.length, goalSeconds || suggestion.seconds))} className="btn-ghost text-xs flex items-center gap-1.5 py-1">
-              <Shuffle size={14} /> Shuffle
-            </button>
+            <div className="flex items-center gap-1">
+              <button onClick={() => setWarmUps(generateWarmUps(warmUps.length, goalSeconds || suggestion.seconds, warmUpMaxSeconds))} className="btn-ghost text-xs flex items-center gap-1.5 py-1">
+                <Shuffle size={14} /> Shuffle
+              </button>
+              <button
+                onClick={() => setShowWarmUpPrefs(s => !s)}
+                className="btn-ghost p-1.5"
+                aria-label="Warm-up preferences"
+                aria-expanded={showWarmUpPrefs}
+                style={{ color: showWarmUpPrefs ? 'var(--clay)' : undefined }}
+              >
+                <SlidersHorizontal size={16} />
+              </button>
+            </div>
           </div>
+          {showWarmUpPrefs && (
+            <div className="card p-0 mb-3 fade-up">
+              <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
+                <select
+                  value={warmUpMaxSeconds == null ? 'auto' : String(warmUpMaxSeconds)}
+                  onChange={e => changeWarmUpMax(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  aria-label="Max warm-up time"
+                >
+                  {WARMUP_MAX_TIME_OPTIONS.map(o => (
+                    <option key={o.label} value={o.value == null ? 'auto' : String(o.value)}>{o.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Number of warm-ups</span>
+                <select
+                  value={warmUpCountPref == null ? 'auto' : String(warmUpCountPref)}
+                  onChange={e => changeWarmUpCountPref(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  aria-label="Number of warm-ups"
+                >
+                  <option value="auto">Auto</option>
+                  {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
+                    <option key={n} value={String(n)}>{n}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {warmUps.map((v, i) =>
               editingIdx === i ? (
@@ -3967,6 +4038,10 @@ export default function App() {
   const notificationsEnabled = NOTIFICATIONS_FEATURE_ENABLED && notificationsEnabledRaw;
   const [volume, setVolume] = useState(80);
   const [growthIntensity, setGrowthIntensity] = useState('typical');
+  // Warm-up generation preferences. null = auto (size-aware pools / random
+  // 5–7 count). Set from the preferences panel on the Setup screen.
+  const [warmUpMaxSeconds, setWarmUpMaxSeconds] = useState(null);
+  const [warmUpCountPref, setWarmUpCountPref] = useState(null);
   // 'system' = follow OS preference (default); 'light'/'dark' = forced.
   const [themeMode, setThemeMode] = useState('system');
   // Default to 'fast' so the reveal feels snappy on the home tile; users
@@ -4065,6 +4140,13 @@ export default function App() {
       if (['off', 'slow', 'medium', 'fast'].includes(settings.chartAnimSpeed)) {
         setChartAnimSpeed(settings.chartAnimSpeed);
       }
+      if (WARMUP_MAX_TIME_OPTIONS.some(o => o.value === settings.warmUpMaxSeconds)) {
+        setWarmUpMaxSeconds(settings.warmUpMaxSeconds);
+      }
+      if (typeof settings.warmUpCount === 'number'
+          && settings.warmUpCount >= WARMUP_MIN && settings.warmUpCount <= WARMUP_MAX) {
+        setWarmUpCountPref(settings.warmUpCount);
+      }
     }
 
     if (!storageGet('onboardingDismissed') && hist.length === 0) {
@@ -4113,8 +4195,10 @@ export default function App() {
       goalSeconds,
       themeMode,
       chartAnimSpeed,
+      warmUpMaxSeconds,
+      warmUpCount: warmUpCountPref,
     });
-  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, loaded]);
+  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, loaded]);
 
   // Apply themeMode to <html data-theme>. CSS does the rest:
   //   - 'system' → no attribute → :root + prefers-color-scheme media query
@@ -4535,6 +4619,10 @@ export default function App() {
             nextNumber={nextNumber}
             suggestion={autoSuggestion}
             shakeUpSuggestion={shakeUpSuggestion}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
             onBack={() => setView('home')}
             onStart={handleBeginSession}
           />
