@@ -190,9 +190,10 @@ const WARMUP_MIN = 5;
 const WARMUP_MAX = 10;
 
 // Bounds for the warm-up preferences. Both dropdowns run in 30s steps;
-// max warm-up time tops out at 2min (the largest value any pool produces)
+// max warm-up time tops out at 3min (generation pools still max out at
+// 2min — the cap is a ceiling, and it also bounds the chip-edit wheel)
 // and null = auto. Settle default matches the original fixed 1min.
-const WARMUP_MAX_TIME_CAP = 120;
+const WARMUP_MAX_TIME_CAP = 180;
 const SETTLE_MIN = 30;
 const SETTLE_MAX = 300;
 const DEFAULT_SETTLE_SECONDS = 60;
@@ -353,14 +354,22 @@ function generateWarmUps(count, rehearsalSeconds = 600, maxSeconds = null) {
   return result;
 }
 
+// Pass rehearsalSeconds = null for a warm-ups-only run (pre-departure
+// routine): settles go between warm-ups but not after the last one, and
+// there is no rehearsal phase — the user leaves for real instead.
 function buildPhases(warmUps, rehearsalSeconds, settleSeconds = DEFAULT_SETTLE_SECONDS) {
   const phases = [];
+  const warmUpsOnly = rehearsalSeconds == null;
   warmUps.forEach((duration, i) => {
     phases.push({ type: 'warmup', idx: i + 1, total: warmUps.length,
                   durationSeconds: duration, label: `Warm-up ${i + 1} of ${warmUps.length}` });
-    phases.push({ type: 'settle', durationSeconds: settleSeconds, label: 'Settle' });
+    if (!warmUpsOnly || i < warmUps.length - 1) {
+      phases.push({ type: 'settle', durationSeconds: settleSeconds, label: 'Settle' });
+    }
   });
-  phases.push({ type: 'rehearsal', durationSeconds: rehearsalSeconds, label: 'Rehearsal' });
+  if (!warmUpsOnly) {
+    phases.push({ type: 'rehearsal', durationSeconds: rehearsalSeconds, label: 'Rehearsal' });
+  }
   return phases;
 }
 
@@ -1403,7 +1412,7 @@ const CHART_ANIM_OPTIONS = [
 ];
 
 function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSeconds, goalProgress,
-                onStart, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
+                onStart, onStartWarmUps, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
                 resumable, onResume, onDiscardActive,
                 showGoalReachedRec, onUpdateGoal, onDismissGoalReached,
                 showInactivityRec, onDismissInactivity,
@@ -1613,7 +1622,7 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
               <div className="flex-1">
                 <div className="text-sm font-medium mb-1">Session in progress</div>
                 <div className="text-xs mb-3" style={{ color: 'var(--ink-soft)' }}>
-                  Session #{resumable.number} · phase {resumable.currentPhaseIndex + 1} of {resumable.phases.length}
+                  {resumable.warmUpsOnly ? 'Warm-ups' : `Session #${resumable.number}`} · phase {resumable.currentPhaseIndex + 1} of {resumable.phases.length}
                 </div>
                 <div className="flex gap-2">
                   <button onClick={onResume} className="btn-primary px-4 py-2 rounded-full text-sm">Resume</button>
@@ -1628,6 +1637,12 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
         <div className="mt-auto shrink-0 pb-6 pt-4">
           <button onClick={onStart} className="btn-primary w-full py-5 rounded-full text-lg">
             Start session
+          </button>
+          <button
+            onClick={onStartWarmUps}
+            className="btn-ghost w-full mt-2 py-2.5 text-sm flex items-center justify-center gap-1"
+          >
+            Just the warm-ups <ChevronRight size={15} />
           </button>
         </div>
       </div>
@@ -1718,11 +1733,11 @@ function DurationWheels({ seconds, onChange, size = 'md' }) {
 
 // A warm-up pill whose number opens the system picker. Pass onRemove to
 // show a × (Edit Session needs it; Setup resizes via the count preference).
-function WarmUpPill({ value, onChange, onRemove }) {
+function WarmUpPill({ value, onChange, onRemove, max = 600 }) {
   return (
     <span className={`pill relative inline-flex items-center py-2 tabular text-sm ${onRemove ? 'gap-1.5 pl-4 pr-2.5' : 'px-4'}`}>
       {secondsLabel(value)}
-      <SecondsWheel value={value} onChange={onChange} min={0} max={600} className="wheel-overlay" ariaLabel="Warm-up duration" />
+      <SecondsWheel value={value} onChange={onChange} min={0} max={max} className="wheel-overlay" ariaLabel="Warm-up duration" />
       {onRemove && (
         <button onClick={onRemove} className="btn-ghost relative z-10 p-2 -m-1.5" aria-label="Remove warm-up">
           <X size={14} />
@@ -1737,7 +1752,8 @@ function WarmUpPill({ value, onChange, onRemove }) {
    ===================================================================== */
 function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
-                 onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange }) {
+                 onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
+                 warmUpsOnly = false }) {
   // Wheels work in whole minutes, so the editable goal starts at the
   // suggestion floored to the minute (matching what the wheels display).
   const [goalSeconds, setGoalSeconds] = useState(Math.floor(suggestion.seconds / 60) * 60);
@@ -1824,11 +1840,17 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title={`SESSION ${nextNumber}`}
+        title={warmUpsOnly ? 'WARM-UPS' : `SESSION ${nextNumber}`}
         left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-6 pb-24 overflow-y-auto">
-        {isVerifyPeak && (
+        {warmUpsOnly && (
+          <div className="mb-6 text-sm leading-snug" style={{ color: 'var(--ink-soft)' }}>
+            A pre-departure routine — run your warm-ups, then leave for real.
+            Nothing is timed after the last warm-up and nothing is saved to history.
+          </div>
+        )}
+        {!warmUpsOnly && isVerifyPeak && (
           <div className="mb-6">
             <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--clay)', fontWeight: 500 }}>
               Below your best
@@ -1880,7 +1902,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             </div>
           </div>
         )}
-        <div className="mb-8">
+        {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
           <DurationWheels seconds={goalSeconds} onChange={setGoalSeconds} size="lg" />
           {!isVerifyPeak && (
@@ -1899,7 +1921,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
               <Shuffle size={12} /> Try a shake-up ({formatTime(shakeUpSuggestion.seconds)})
             </button>
           )}
-        </div>
+        </div>}
 
         <div className="mb-8">
           <div className="flex items-center justify-between mb-3">
@@ -1959,7 +1981,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           )}
           <div className="flex flex-wrap gap-2">
             {warmUps.map((v, i) => (
-              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} />
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} max={warmUpMaxSeconds ?? 600} />
             ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
@@ -1970,7 +1992,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           </div>
         </div>
 
-        <div className="mb-8">
+        {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>
             Notes <span className="lowercase tracking-normal" style={{ opacity: 0.6 }}>(optional)</span>
           </div>
@@ -1979,15 +2001,17 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
             rows={3} placeholder="How's he doing today?"
             className="input-text w-full p-3 rounded-xl text-sm resize-none"
           />
-        </div>
+        </div>}
       </div>
       <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
         <button
-          disabled={!goalValid || warmUps.length === 0}
-          onClick={() => onStart({ number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
+          disabled={(!warmUpsOnly && !goalValid) || warmUps.length === 0}
+          onClick={() => onStart(warmUpsOnly
+            ? { number: nextNumber, warmUps, rehearsalSeconds: 0, settleSeconds, notes, warmUpsOnly: true }
+            : { number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
-          Begin session
+          {warmUpsOnly ? 'Begin warm-ups' : 'Begin session'}
         </button>
       </div>
     </div>
@@ -2171,7 +2195,7 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title={`SESSION ${session.number}`}
+        title={session.warmUpsOnly ? 'WARM-UPS' : `SESSION ${session.number}`}
         left={<button onClick={abort} className="btn-ghost p-2" aria-label="Abort session"><X size={22} /></button>}
         right={
           <div className="flex items-center">
@@ -2199,7 +2223,9 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
           style={{ color: cueAccent, maxWidth: '280px', lineHeight: 1.3 }}
         >
           {session.phaseState === 'complete'
-            ? (isLast ? 'Done — welcome back' : 'Time up — come on in')
+            ? (isLast
+                ? (session.warmUpsOnly ? 'All warmed up — head out when ready' : 'Done — welcome back')
+                : 'Time up — come on in')
             : phaseCue(phase)}
         </div>
         <div
@@ -2249,7 +2275,7 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
           )}
           {session.phaseState === 'complete' && (
             <button onClick={nextPhaseAction} className="btn-primary w-full py-4 rounded-full flex items-center justify-center gap-2">
-              {isLast ? <><Check size={18} /> Finish session</>
+              {isLast ? <><Check size={18} /> {session.warmUpsOnly ? 'Finish warm-ups' : 'Finish session'}</>
                       : <>Next: {nextPhase.label} <ChevronRight size={18} /></>}
             </button>
           )}
@@ -2661,6 +2687,98 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
         </div>
       ) : (
         <button onClick={startEdit} className="btn-ghost p-2"><Pencil size={16} /></button>
+      )}
+    </div>
+  );
+}
+
+/* =====================================================================
+   PEAK + GOAL CARD — History header. Shows the dog's current best and
+   the (editable) goal as the two ends of one progress bar, so the
+   relationship between them is the visualization itself.
+   ===================================================================== */
+function PeakGoalCard({ history, goalSeconds, onChange, askConfirm }) {
+  const [editing, setEditing] = useState(false);
+  const [draftSeconds, setDraftSeconds] = useState(goalSeconds);
+  const peak = peakAcceptableSeconds(history);
+  const percent = goalSeconds > 0 ? Math.min(100, Math.round((peak / goalSeconds) * 100)) : 0;
+  const reached = peak >= goalSeconds && goalSeconds > 0;
+
+  const startEdit = () => {
+    setDraftSeconds(goalSeconds);
+    setEditing(true);
+  };
+  const save = async () => {
+    if (draftSeconds <= 0) {
+      await askConfirm({
+        title: 'Invalid goal',
+        message: 'Enter a positive duration.',
+        confirmLabel: 'OK', cancelLabel: ' ',
+      });
+      return;
+    }
+    onChange(draftSeconds);
+    setEditing(false);
+  };
+
+  return (
+    <div className="card p-4 mb-3">
+      <div className="flex items-start justify-between mb-3">
+        <div>
+          <div className="text-xs tracking-widest uppercase mb-1 flex items-center gap-1.5" style={{ color: 'var(--ink-muted)' }}>
+            <TrendingUp size={12} style={{ color: 'var(--clay)' }} /> Current best
+          </div>
+          <div className="serif tabular text-2xl" style={{ fontWeight: 500, color: 'var(--clay)' }}>
+            {peak > 0 ? formatTimeLong(peak) : '—'}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-xs tracking-widest uppercase mb-1 flex items-center gap-1.5 justify-end" style={{ color: 'var(--ink-muted)' }}>
+            <Target size={12} /> Goal
+          </div>
+          {!editing && (
+            <button onClick={startEdit} className="flex items-baseline gap-1.5 group" aria-label="Edit goal">
+              <span className="serif tabular text-2xl" style={{ fontWeight: 500 }}>{formatTimeLong(goalSeconds)}</span>
+              <Pencil size={13} style={{ color: 'var(--ink-muted)' }} />
+            </button>
+          )}
+        </div>
+      </div>
+      {editing ? (
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <DurationWheels seconds={draftSeconds} onChange={setDraftSeconds} size="sm" />
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setEditing(false)}
+              className="btn-ghost rounded-full flex items-center justify-center"
+              style={{ width: 38, height: 38, border: '1px solid var(--line)' }}
+              aria-label="Cancel"
+            >
+              <X size={20} />
+            </button>
+            <button
+              onClick={save}
+              className="rounded-full flex items-center justify-center"
+              style={{ width: 38, height: 38, background: 'var(--clay)', color: 'var(--surface)' }}
+              aria-label="Save goal"
+            >
+              <Check size={20} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${percent}%`, background: reached ? 'var(--sage)' : 'var(--clay)' }} />
+          </div>
+          <div className="text-xs mt-1.5" style={{ color: 'var(--ink-soft)' }}>
+            {reached
+              ? 'Best has reached the goal — set a higher one if you like.'
+              : peak > 0
+                ? `His best is ${percent}% of the way to the goal.`
+                : 'Rate a session Great or Good to set a best.'}
+          </div>
+        </>
       )}
     </div>
   );
@@ -3080,7 +3198,7 @@ function HistoryView({ history, goalSeconds, growthIntensity = 'typical',
       />
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
 
-        <GoalCard goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} />
+        <PeakGoalCard history={history} goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} />
 
         {history.length > 0 && (
           <ProgressionChart
@@ -4273,10 +4391,11 @@ export default function App() {
     const sortedForPeak = [...history].sort((a, b) => a.number - b.number);
     const peakNow = demonstratedPeak(sortedForPeak);
     const isInactivityRecovery =
+      !draft.warmUpsOnly &&
       draft.suggestionKind === 'inactivity' &&
       peakNow > 0 &&
       draft.rehearsalSeconds < peakNow;
-    const phases = buildPhases(draft.warmUps, draft.rehearsalSeconds, draft.settleSeconds);
+    const phases = buildPhases(draft.warmUps, draft.warmUpsOnly ? null : draft.rehearsalSeconds, draft.settleSeconds);
     const session = {
       number: draft.number,
       warmUps: draft.warmUps,
@@ -4290,6 +4409,7 @@ export default function App() {
       completedPhases: [],
       createdAt: Date.now(),
       ...(isInactivityRecovery ? { interpretedAs: 'inactivity-recovery' } : {}),
+      ...(draft.warmUpsOnly ? { warmUpsOnly: true } : {}),
     };
     setActiveSession(session);
     storageSet('active', session);
@@ -4317,6 +4437,14 @@ export default function App() {
   };
 
   const handleComplete = (skippedFinal = false) => {
+    // Warm-ups-only runs are a pre-departure routine, not training data:
+    // no summary, no history record — straight back home.
+    if (activeSession.warmUpsOnly) {
+      storageDelete('active');
+      setActiveSession(null);
+      setView('home');
+      return;
+    }
     if (!skippedFinal) {
       const phase = activeSession.phases[activeSession.currentPhaseIndex];
       const alreadyLogged = activeSession.completedPhases.some(
@@ -4553,6 +4681,7 @@ export default function App() {
             goalSeconds={goalSeconds}
             goalProgress={goalProgress}
             onStart={handleStartSetup}
+            onStartWarmUps={() => setView('setup-warmups')}
             onHistory={() => setView('history')}
             onShowOnboarding={showOnboarding}
             onSettings={() => setView('settings')}
@@ -4604,6 +4733,21 @@ export default function App() {
             nextNumber={nextNumber}
             suggestion={autoSuggestion}
             shakeUpSuggestion={shakeUpSuggestion}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
+            onBack={() => setView('home')}
+            onStart={handleBeginSession}
+          />
+        ) : view === 'setup-warmups' ? (
+          <Setup
+            warmUpsOnly
+            nextNumber={nextNumber}
+            suggestion={autoSuggestion}
+            shakeUpSuggestion={null}
             warmUpMaxSeconds={warmUpMaxSeconds}
             warmUpCountPref={warmUpCountPref}
             settleSeconds={settleSeconds}
