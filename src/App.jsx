@@ -189,11 +189,11 @@ const TEST_PROFILES = [
 const WARMUP_MIN = 5;
 const WARMUP_MAX = 10;
 
-// Bounds for the warm-up preferences. Max warm-up time runs in 5s steps up
-// to 2min (the largest value any pool produces); null = auto. Settle time
-// between warm-ups runs in 15s steps; default matches the original fixed 1min.
+// Bounds for the warm-up preferences. Both dropdowns run in 30s steps;
+// max warm-up time tops out at 2min (the largest value any pool produces)
+// and null = auto. Settle default matches the original fixed 1min.
 const WARMUP_MAX_TIME_CAP = 120;
-const SETTLE_MIN = 15;
+const SETTLE_MIN = 30;
 const SETTLE_MAX = 300;
 const DEFAULT_SETTLE_SECONDS = 60;
 
@@ -1648,12 +1648,13 @@ function secondsLabel(v) {
   return s ? `${m}m ${s}s` : `${m}m`;
 }
 
-// 5s steps up to 2min, 15s steps beyond — fine control where warm-ups
-// actually live without a 120-item wheel. The current value is always
-// included so off-step legacy values still display.
-function secondsOptions(min, max, value) {
+// Default: 5s steps up to 2min, 15s steps beyond — fine control where
+// warm-ups actually live without a 120-item wheel. Pass `step` for a fixed
+// increment. The current value is always included so off-step values
+// still display.
+function secondsOptions(min, max, value, step = null) {
   const opts = [];
-  for (let v = min; v <= max; v += v < 120 ? 5 : 15) opts.push(v);
+  for (let v = min; v <= max; v += step ?? (v < 120 ? 5 : 15)) opts.push(v);
   if (typeof value === 'number' && !opts.includes(value)) {
     opts.push(value);
     opts.sort((a, b) => a - b);
@@ -1661,7 +1662,7 @@ function secondsOptions(min, max, value) {
   return opts;
 }
 
-function SecondsWheel({ value, onChange, min = 0, max = 600, allowAuto = false, className = '', style, ariaLabel }) {
+function SecondsWheel({ value, onChange, min = 0, max = 600, step = null, allowAuto = false, className = '', style, ariaLabel }) {
   return (
     <select
       value={allowAuto && value == null ? 'auto' : String(value)}
@@ -1671,7 +1672,7 @@ function SecondsWheel({ value, onChange, min = 0, max = 600, allowAuto = false, 
       aria-label={ariaLabel}
     >
       {allowAuto && <option value="auto">Auto</option>}
-      {secondsOptions(min, max, value).map(v => (
+      {secondsOptions(min, max, value, step).map(v => (
         <option key={v} value={String(v)}>{secondsLabel(v)}</option>
       ))}
     </select>
@@ -1715,15 +1716,18 @@ function DurationWheels({ seconds, onChange, size = 'md' }) {
   );
 }
 
-// A warm-up pill whose number opens the system picker; the × removes it.
+// A warm-up pill whose number opens the system picker. Pass onRemove to
+// show a × (Edit Session needs it; Setup resizes via the count preference).
 function WarmUpPill({ value, onChange, onRemove }) {
   return (
-    <span className="pill relative inline-flex items-center gap-1.5 pl-4 pr-2.5 py-2 tabular text-sm">
+    <span className={`pill relative inline-flex items-center py-2 tabular text-sm ${onRemove ? 'gap-1.5 pl-4 pr-2.5' : 'px-4'}`}>
       {secondsLabel(value)}
       <SecondsWheel value={value} onChange={onChange} min={0} max={600} className="wheel-overlay" ariaLabel="Warm-up duration" />
-      <button onClick={onRemove} className="btn-ghost relative z-10 p-2 -m-1.5" aria-label="Remove warm-up">
-        <X size={14} />
-      </button>
+      {onRemove && (
+        <button onClick={onRemove} className="btn-ghost relative z-10 p-2 -m-1.5" aria-label="Remove warm-up">
+          <X size={14} />
+        </button>
+      )}
     </span>
   );
 }
@@ -1767,9 +1771,6 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   const goalValid = goalSeconds > 0;
 
   const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
-  // Floor of 1: Begin requires at least one warm-up, and a chip whose ×
-  // silently does nothing reads as broken.
-  const removeWarmUp = (idx) => setWarmUps(w => (w.length <= 1 ? w : w.filter((_, i) => i !== idx)));
   const addWarmUp = () => setWarmUps(w => (w.length >= WARMUP_MAX ? w : [...w, 0]));
 
   // Resize the warm-up list to exactly `n`. Truncates from the tail when
@@ -1926,7 +1927,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                 <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
                 <SecondsWheel
                   value={warmUpMaxSeconds} onChange={changeWarmUpMax}
-                  min={5} max={WARMUP_MAX_TIME_CAP} allowAuto
+                  min={30} max={WARMUP_MAX_TIME_CAP} step={30} allowAuto
                   className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
                   ariaLabel="Max warm-up time"
                 />
@@ -1935,7 +1936,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                 <span className="text-sm" style={{ color: 'var(--ink)' }}>Settle between warm-ups</span>
                 <SecondsWheel
                   value={settleSeconds} onChange={onSettleChange}
-                  min={SETTLE_MIN} max={SETTLE_MAX}
+                  min={SETTLE_MIN} max={SETTLE_MAX} step={30}
                   className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
                   ariaLabel="Settle time between warm-ups"
                 />
@@ -1958,7 +1959,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
           )}
           <div className="flex flex-wrap gap-2">
             {warmUps.map((v, i) => (
-              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} onRemove={() => removeWarmUp(i)} />
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} />
             ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
