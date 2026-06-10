@@ -1695,21 +1695,29 @@ function SecondsWheel({ value, onChange, min = 0, max = 600, step = null, allowA
 }
 
 const DURATION_WHEEL_SIZES = {
-  lg: { box: 'serif tabular text-5xl py-3 px-2 rounded-xl', width: '6.5rem', unit: 'serif text-2xl', gap: 'ml-2' },
-  md: { box: 'serif tabular text-3xl py-2 px-2 rounded-xl', width: '5rem',   unit: 'serif text-xl',  gap: 'ml-1' },
-  sm: { box: 'serif tabular text-2xl py-1 px-1 rounded-lg', width: '3.5rem', unit: 'serif text-base', gap: 'ml-1' },
+  lg: { box: 'serif tabular text-5xl py-3 px-2 rounded-xl', width: '5rem',   unit: 'serif text-2xl', gap: 'ml-2' },
+  md: { box: 'serif tabular text-3xl py-2 px-2 rounded-xl', width: '4.25rem', unit: 'serif text-xl',  gap: 'ml-1' },
+  sm: { box: 'serif tabular text-2xl py-1 px-1 rounded-lg', width: '3.25rem', unit: 'serif text-base', gap: 'ml-1' },
 };
 
-// Hours + minutes entry, sized to match the text fields it replaces.
+// Seconds are quarter-minute only; finer than that isn't meaningful for
+// a rehearsal. Off-grid stored values still display via inclusion.
+const DURATION_SECONDS_CHOICES = [0, 15, 30, 45];
+
+// Hours + minutes + seconds entry, sized to match the text fields it replaced.
 function DurationWheels({ seconds, onChange, size = 'md' }) {
   const s = DURATION_WHEEL_SIZES[size];
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
+  const sec = seconds % 60;
+  const secOpts = DURATION_SECONDS_CHOICES.includes(sec)
+    ? DURATION_SECONDS_CHOICES
+    : [...DURATION_SECONDS_CHOICES, sec].sort((a, b) => a - b);
   return (
     <div className="flex items-baseline gap-1 flex-wrap">
       <select
         value={h}
-        onChange={e => onChange(parseInt(e.target.value, 10) * 3600 + m * 60)}
+        onChange={e => onChange(parseInt(e.target.value, 10) * 3600 + m * 60 + sec)}
         aria-label="Hours"
         className={`input-text wheel-select ${s.box}`}
         style={{ fontWeight: 500, width: s.width }}
@@ -1719,7 +1727,7 @@ function DurationWheels({ seconds, onChange, size = 'md' }) {
       <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>h</span>
       <select
         value={m}
-        onChange={e => onChange(h * 3600 + parseInt(e.target.value, 10) * 60)}
+        onChange={e => onChange(h * 3600 + parseInt(e.target.value, 10) * 60 + sec)}
         aria-label="Minutes"
         className={`input-text wheel-select ${s.box} ${s.gap}`}
         style={{ fontWeight: 500, width: s.width }}
@@ -1727,6 +1735,16 @@ function DurationWheels({ seconds, onChange, size = 'md' }) {
         {Array.from({ length: 60 }, (_, i) => <option key={i} value={i}>{i}</option>)}
       </select>
       <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>m</span>
+      <select
+        value={sec}
+        onChange={e => onChange(h * 3600 + m * 60 + parseInt(e.target.value, 10))}
+        aria-label="Seconds"
+        className={`input-text wheel-select ${s.box} ${s.gap}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {secOpts.map(v => <option key={v} value={v}>{v}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>s</span>
     </div>
   );
 }
@@ -1754,9 +1772,9 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
                  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
                  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
                  warmUpsOnly = false, petName = '' }) {
-  // Wheels work in whole minutes, so the editable goal starts at the
-  // suggestion floored to the minute (matching what the wheels display).
-  const [goalSeconds, setGoalSeconds] = useState(Math.floor(suggestion.seconds / 60) * 60);
+  // Suggestions come off roundDuration's 15s grid, so the wheels (h/m
+  // plus quarter-minute seconds) represent them exactly.
+  const [goalSeconds, setGoalSeconds] = useState(suggestion.seconds);
   const [currentSuggestion, setCurrentSuggestion] = useState(suggestion);
   const [warmUps, setWarmUps] = useState(() => generateWarmUps(warmUpCountPref ?? undefined, suggestion.seconds, warmUpMaxSeconds));
   const [notes, setNotes] = useState('');
@@ -1767,15 +1785,13 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
 
-  const setGoalFromSeconds = (seconds) => setGoalSeconds(Math.floor(seconds / 60) * 60);
-
   const choosePeakOption = () => {
-    setGoalFromSeconds(suggestion.seconds);
+    setGoalSeconds(suggestion.seconds);
     setCurrentSuggestion(suggestion);
     setRecalibrate(false);
   };
   const chooseRecalibrateOption = () => {
-    setGoalFromSeconds(suggestion.alternative.seconds);
+    setGoalSeconds(suggestion.alternative.seconds);
     setCurrentSuggestion({
       seconds: suggestion.alternative.seconds,
       reason: suggestion.alternative.reason,
@@ -1833,7 +1849,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
 
   const applyShakeUp = () => {
     if (!shakeUpSuggestion) return;
-    setGoalFromSeconds(shakeUpSuggestion.seconds);
+    setGoalSeconds(shakeUpSuggestion.seconds);
     setCurrentSuggestion(shakeUpSuggestion);
   };
 
@@ -2517,7 +2533,8 @@ function Summary({ session, onSave, onDiscard }) {
 function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConfirm }) {
   const [date, setDate] = useState(session.date || '');
   // Kept in raw seconds so an untouched duration round-trips exactly;
-  // the minute wheels only quantize once the user changes them.
+  // the wheels only quantize (to the quarter-minute grid) the field the
+  // user actually changes.
   const [durSeconds, setDurSeconds] = useState(session.rehearsalSeconds);
   const [warmUps, setWarmUps] = useState([...session.warmUps]);
   const [notes, setNotes] = useState(session.notes || '');
