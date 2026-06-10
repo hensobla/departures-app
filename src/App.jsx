@@ -1485,7 +1485,6 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
                 onStart, onStartWarmUps, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
                 resumable, onResume, onDiscardActive,
                 showGoalReachedRec, onUpdateGoal, onDismissGoalReached,
-                showInactivityRec, onDismissInactivity,
                 chartAnimSpeed = 'fast' }) {
   const hasHistory = history && history.length > 0;
   const projection = hasHistory ? simulateProjection(history, goalSeconds, 5, { growthIntensity }) : [];
@@ -1531,48 +1530,6 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
             </div>
           </div>
         </div>
-
-        {/* Inactivity recommendation. Shows when the user has been away
-            7+ days and the algorithm has shortened the next rehearsal.
-            Dismissal is keyed on the last session's number, so logging
-            any new session naturally re-arms the tile for a future gap. */}
-        {showInactivityRec && suggestion?.kind === 'inactivity' && (
-          <div
-            className="card p-4 mb-4"
-            style={{ borderColor: 'var(--brick)' }}
-          >
-            <div className="flex items-start gap-3 mb-3">
-              <div
-                className="rounded-full flex items-center justify-center shrink-0"
-                style={{ width: 32, height: 32, background: 'var(--brick)' }}
-              >
-                <CalendarIcon size={16} strokeWidth={2.5} style={{ color: 'var(--on-clay)' }} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="text-sm mb-1" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                  {suggestion.daysSince} days since your last session.
-                </div>
-                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-                  You choose how to restart: ease back in at {formatTime(suggestion.seconds)} and climb back to your best, or pick up where you left off at {formatTime(suggestion.alternative.seconds)}.
-                </div>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={onStart}
-                className="btn-primary flex-1 py-2 rounded-full text-sm"
-              >
-                Start session
-              </button>
-              <button
-                onClick={onDismissInactivity}
-                className="btn-secondary px-4 py-2 rounded-full text-sm"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Goal-reached recommendation. Shows when the user has hit their
             current goal (peak acceptable session ≥ goalSeconds) and they
@@ -1881,6 +1838,10 @@ function PaceSelector({ value, onChange }) {
 function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack, onNext }) {
   const [easeBack, setEaseBack] = useState(true);
   const [pace, setPace] = useState(paceFromGrowth(growthIntensity));
+  // Where the recovery starts. Pre-filled with the gap-tiered suggestion
+  // but freely editable; the preview below recomputes live.
+  const [startSeconds, setStartSeconds] = useState(suggestion.seconds);
+  const startsBelowPeak = startSeconds < suggestion.currentPeak;
 
   // Hypothetical projection for the preview: the ease-back session (assumed
   // Great) anchors a recovery, then simulateProjection walks the climb at
@@ -1892,14 +1853,14 @@ function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack,
     date: ymdLocal(new Date()),
     warmUps: [],
     notes: '',
-    rehearsalSeconds: suggestion.seconds,
+    rehearsalSeconds: startSeconds,
     rating: 1,
     interpretedAs: 'inactivity-recovery',
     recoveryPace: pace,
   };
   const climb = simulateProjection([...sorted, anchor], suggestion.currentPeak, Infinity, { growthIntensity });
   const preview = [
-    { number: anchor.number, seconds: suggestion.seconds, kind: 'inactivity', reason: '' },
+    { number: anchor.number, seconds: startSeconds, kind: 'inactivity', reason: '' },
     ...climb,
   ];
 
@@ -1959,6 +1920,15 @@ function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack,
           <div className="fade-up">
             <div className="mt-5 mb-5">
               <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Start at
+              </div>
+              <DurationWheels seconds={startSeconds} onChange={setStartSeconds} size="md" />
+              <div className="text-xs mt-1.5" style={{ color: 'var(--ink-muted)' }}>
+                Suggested {formatTime(suggestion.seconds)} after {suggestion.daysSince} days away. Set any starting time you like.
+              </div>
+            </div>
+            <div className="mb-5">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
                 Recovery pace
               </div>
               <PaceSelector value={pace} onChange={setPace} />
@@ -1978,7 +1948,9 @@ function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack,
                 animationSpeed="fast"
               />
               <div className="text-xs mt-2" style={{ color: 'var(--ink-soft)' }}>
-                About {preview.length} sessions back to your best ({formatTime(suggestion.currentPeak)}), if each one goes well. The dashed line marks your best.
+                {startsBelowPeak
+                  ? `About ${preview.length} sessions back to your best (${formatTime(suggestion.currentPeak)}), if each one goes well. The dashed line marks your best.`
+                  : `That start is at or above your best (${formatTime(suggestion.currentPeak)}), so there is no climb to preview.`}
               </div>
             </div>
           </div>
@@ -1986,7 +1958,7 @@ function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack,
       </div>
       <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
         <button
-          onClick={() => onNext(easeBack ? 'ease' : 'pickup', pace)}
+          onClick={() => onNext(easeBack ? 'ease' : 'pickup', pace, easeBack ? startSeconds : suggestion.alternative.seconds)}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
           Next
@@ -4510,10 +4482,6 @@ export default function App() {
   // user changes the goal and reaches the new one, since the stored
   // value won't match the new goalSeconds.
   const [goalReachedDismissedFor, setGoalReachedDismissedFor] = useState(null);
-  // Persisted as the session.number that was most recent when the user
-  // dismissed the inactivity tile. Logging any new session changes the
-  // most-recent number, so the tile re-arms automatically for a future gap.
-  const [inactivityDismissedFor, setInactivityDismissedFor] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -4619,9 +4587,6 @@ export default function App() {
 
     const dismissedFor = storageGet('goalReachedDismissedFor');
     if (typeof dismissedFor === 'number') setGoalReachedDismissedFor(dismissedFor);
-
-    const inactivityDismissed = storageGet('inactivityDismissedFor');
-    if (typeof inactivityDismissed === 'number') setInactivityDismissedFor(inactivityDismissed);
 
     setLoaded(true);
   }, []);
@@ -5002,24 +4967,6 @@ export default function App() {
     storageSet('goalReachedDismissedFor', goalSeconds);
   };
 
-  // Inactivity tile: visible when computeNextRehearsal returned the
-  // 'inactivity' kind and the user hasn't dismissed for the current
-  // most-recent session number. Logging a new session changes that
-  // number, so the dismissal expires automatically on the next gap.
-  const mostRecentSessionNumber = (history && history.length > 0)
-    ? Math.max(...history.map(s => s.number))
-    : null;
-  const showInactivityRec =
-    autoSuggestion.kind === 'inactivity' &&
-    mostRecentSessionNumber !== null &&
-    inactivityDismissedFor !== mostRecentSessionNumber;
-
-  const handleDismissInactivity = () => {
-    if (mostRecentSessionNumber === null) return;
-    setInactivityDismissedFor(mostRecentSessionNumber);
-    storageSet('inactivityDismissedFor', mostRecentSessionNumber);
-  };
-
   const handleUpdateGoalFromHome = () => {
     // Send the user to History where the goal editor lives.
     setView('history');
@@ -5080,8 +5027,6 @@ export default function App() {
             showGoalReachedRec={showGoalReachedRec}
             onUpdateGoal={handleUpdateGoalFromHome}
             onDismissGoalReached={handleDismissGoalReached}
-            showInactivityRec={showInactivityRec}
-            onDismissInactivity={handleDismissInactivity}
             chartAnimSpeed={chartAnimSpeed}
           />
         ) : view === 'settings' ? (
@@ -5129,8 +5074,8 @@ export default function App() {
             history={history}
             growthIntensity={growthIntensity}
             onBack={() => setView('home')}
-            onNext={(choice, pace) => {
-              setPendingRecovery({ choice, pace });
+            onNext={(choice, pace, seconds) => {
+              setPendingRecovery({ choice, pace, seconds });
               setView('setup');
             }}
           />
@@ -5142,7 +5087,7 @@ export default function App() {
               // reflects the choice already made there.
               pendingRecovery && autoSuggestion.kind === 'inactivity'
                 ? (pendingRecovery.choice === 'ease'
-                    ? { ...autoSuggestion, reason: 'Easing back in after time away.', alternative: undefined }
+                    ? { ...autoSuggestion, seconds: pendingRecovery.seconds ?? autoSuggestion.seconds, reason: 'Easing back in after time away.', alternative: undefined }
                     : { seconds: autoSuggestion.alternative.seconds, reason: 'Pick up where you left off.', kind: 'repeat' })
                 : autoSuggestion
             }
