@@ -4326,7 +4326,7 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
         }
       />
       <div className="flex-1 min-h-0 px-6 overflow-y-auto scrollbar-thin">
-        <div className="card p-6 fade-up" key={screen.key}>
+        <div className="fade-up pt-2" key={screen.key}>
           <div className="serif text-3xl mb-4 leading-tight" style={{ fontWeight: 500 }}>
             {screen.title}
           </div>
@@ -4347,70 +4347,6 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
               ))}
             </div>
           )}
-          {screen.key === 'welcome' && (
-            <div className="mt-6">
-              <div className="flex items-center gap-3">
-                <div className="serif tabular text-sm" style={{ color: 'var(--ink-muted)' }}>15s</div>
-                <div className="flex-1">
-                  <svg viewBox="0 0 160 50" className="w-full block" style={{ height: 50 }} preserveAspectRatio="none">
-                    <path
-                      d="M 3 42 C 60 42, 100 8, 157 8"
-                      fill="none"
-                      stroke="var(--clay)"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </svg>
-                </div>
-                <div className="serif tabular text-sm" style={{ color: 'var(--ink-muted)' }}>1h</div>
-              </div>
-              <div className="serif italic text-sm mt-2" style={{ color: 'var(--ink-soft)' }}>
-                From a few seconds to a full hour.
-              </div>
-            </div>
-          )}
-          {screen.key === 'flow' && (
-            <div className="mt-6">
-              <div className="flex items-center gap-1">
-                {[
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'out', width: 80 },
-                ].map((b, i) => (
-                  <div key={i} style={{
-                    height: 28,
-                    width: b.width,
-                    background: b.type === 'out' ? 'var(--clay)' : 'var(--bg-warm)',
-                    borderLeft: b.type === 'in' ? '3px solid var(--sage)' : undefined,
-                    borderRadius: 6,
-                  }} />
-                ))}
-              </div>
-              <div className="serif italic text-sm mt-3" style={{ color: 'var(--ink-soft)' }}>
-                A few short goodbyes, then one longer one.
-              </div>
-              <div className="mt-4 flex items-center gap-4 text-xs" style={{ color: 'var(--ink-soft)' }}>
-                <div className="flex items-center gap-1.5">
-                  <div className="flex items-center justify-center" style={{ width: 16, height: 16, background: 'var(--clay)', borderRadius: 4 }}>
-                    <DoorOpen size={10} style={{ color: 'var(--surface)' }} />
-                  </div>
-                  <span>Step out</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="flex items-center justify-center" style={{ width: 16, height: 16, background: 'var(--bg-warm)', borderLeft: '3px solid var(--sage)', borderRadius: 4 }}>
-                    <Heart size={9} style={{ color: 'var(--sage)' }} />
-                  </div>
-                  <span>Stay calm with your pet.</span>
-                </div>
-              </div>
-            </div>
-          )}
           {screen.key === 'goal' && (
             <div className="mt-6">
               {showInitialBest && (
@@ -4429,6 +4365,14 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
               />
             </div>
           )}
+          <div className="py-8">
+            <img
+              src={`${import.meta.env.BASE_URL}onboarding-${step + 1}.svg`}
+              alt=""
+              style={{ width: '100%', height: 'auto', display: 'block' }}
+              draggable={false}
+            />
+          </div>
         </div>
       </div>
       <div className="px-6 pt-4">
