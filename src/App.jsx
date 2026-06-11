@@ -6,7 +6,7 @@ import {
   Pencil, Trash2, Plus, Target, TrendingUp, TrendingDown, Info,
   DoorOpen, Heart, Share, MoreVertical, Settings as SettingsIcon,
   Bell, BellOff, Gauge, Calendar as CalendarIcon,
-  Sun, Moon, Monitor, List
+  Sun, Moon, Monitor, List, SlidersHorizontal
 } from 'lucide-react';
 import tipsCsv from './tips.csv?raw';
 
@@ -189,6 +189,15 @@ const TEST_PROFILES = [
 const WARMUP_MIN = 5;
 const WARMUP_MAX = 10;
 
+// Bounds for the warm-up preferences. Both dropdowns run in 30s steps;
+// max warm-up time tops out at 3min (generation pools still max out at
+// 2min — the cap is a ceiling, and it also bounds the chip-edit wheel)
+// and null = auto. Settle default matches the original fixed 1min.
+const WARMUP_MAX_TIME_CAP = 180;
+const SETTLE_MIN = 30;
+const SETTLE_MAX = 300;
+const DEFAULT_SETTLE_SECONDS = 60;
+
 /* Rating metadata — matches trainer's rating table exactly */
 const RATINGS = [
   { num: 1, label: 'Great', desc: 'No barking',                              color: 'var(--sage)' },
@@ -283,30 +292,42 @@ function buildSessionDaySet(history) {
 // rehearsal is disproportionate. Long rehearsals (>40 min) stretch up to
 // 2 min, since at that scale the dog handles brief disconnects easily and
 // the build-up needs more contrast to feel different from the main event.
-function warmUpPools(rehearsalSeconds) {
+function warmUpPools(rehearsalSeconds, maxSeconds = null) {
+  let pools;
   if (rehearsalSeconds < 300) {
-    return { shortVals: [5, 10], longVals: [15, 20, 25] };
+    pools = { shortVals: [5, 10], longVals: [15, 20, 25] };
+  } else if (rehearsalSeconds > 2400) {
+    pools = { shortVals: [15, 20, 30, 40, 50], longVals: [60, 75, 90, 105, 120] };
+  } else {
+    pools = { shortVals: [5, 10, 15, 20], longVals: [25, 30, 35, 40, 45, 50, 55] };
   }
-  if (rehearsalSeconds > 2400) {
-    return { shortVals: [15, 20, 30, 40, 50], longVals: [60, 75, 90, 105, 120] };
-  }
-  return { shortVals: [5, 10, 15, 20], longVals: [25, 30, 35, 40, 45, 50, 55] };
+  if (typeof maxSeconds !== 'number' || maxSeconds <= 0) return pools;
+  // User-set cap: drop values above it. A pool emptied by the cap falls
+  // back to whatever survives overall, so generation always has values.
+  const surviving = [...pools.shortVals, ...pools.longVals].filter(v => v <= maxSeconds);
+  if (surviving.length === 0) surviving.push(Math.max(5, maxSeconds));
+  const shortVals = pools.shortVals.filter(v => v <= maxSeconds);
+  const longVals = pools.longVals.filter(v => v <= maxSeconds);
+  return {
+    shortVals: shortVals.length ? shortVals : surviving,
+    longVals: longVals.length ? longVals : surviving,
+  };
 }
 
-function pickWarmUpValue(rehearsalSeconds) {
-  const { shortVals, longVals } = warmUpPools(rehearsalSeconds);
+function pickWarmUpValue(rehearsalSeconds, maxSeconds = null) {
+  const { shortVals, longVals } = warmUpPools(rehearsalSeconds, maxSeconds);
   const pool = Math.random() < 0.4 ? shortVals : longVals;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-function generateWarmUps(count, rehearsalSeconds = 600) {
+function generateWarmUps(count, rehearsalSeconds = 600, maxSeconds = null) {
   // Default to a small randomized count so the first session feels fresh
   // each time. Callers (e.g. Shuffle) pass an explicit count to preserve
   // the user's chosen length.
   const total = typeof count === 'number'
     ? Math.max(1, count)
     : 5 + Math.floor(Math.random() * 3);
-  const { shortVals, longVals } = warmUpPools(rehearsalSeconds);
+  const { shortVals, longVals } = warmUpPools(rehearsalSeconds, maxSeconds);
   const result = [0];
   for (let i = 0; i < total - 1; i++) {
     const pool = Math.random() < 0.4 ? shortVals : longVals;
@@ -314,7 +335,8 @@ function generateWarmUps(count, rehearsalSeconds = 600) {
   }
   // For >40min rehearsals, ensure the warm-up mix actually contains both
   // sub-1min and 1+ min values rather than ending up homogeneous by chance.
-  if (rehearsalSeconds > 2400 && total >= 3) {
+  // Skipped when a user cap keeps the pool below 1 min — no long values exist.
+  if (rehearsalSeconds > 2400 && total >= 3 && (typeof maxSeconds !== 'number' || maxSeconds >= 60)) {
     const hasLong = result.slice(1).some(v => v >= 60);
     const hasShort = result.slice(1).some(v => v > 0 && v < 60);
     if (!hasLong) {
@@ -332,14 +354,22 @@ function generateWarmUps(count, rehearsalSeconds = 600) {
   return result;
 }
 
-function buildPhases(warmUps, rehearsalSeconds) {
+// Pass rehearsalSeconds = null for a warm-ups-only run (pre-departure
+// routine): settles go between warm-ups but not after the last one, and
+// there is no rehearsal phase — the user leaves for real instead.
+function buildPhases(warmUps, rehearsalSeconds, settleSeconds = DEFAULT_SETTLE_SECONDS) {
   const phases = [];
+  const warmUpsOnly = rehearsalSeconds == null;
   warmUps.forEach((duration, i) => {
     phases.push({ type: 'warmup', idx: i + 1, total: warmUps.length,
                   durationSeconds: duration, label: `Warm-up ${i + 1} of ${warmUps.length}` });
-    phases.push({ type: 'settle', durationSeconds: 60, label: 'Settle' });
+    if (!warmUpsOnly || i < warmUps.length - 1) {
+      phases.push({ type: 'settle', durationSeconds: settleSeconds, label: 'Settle' });
+    }
   });
-  phases.push({ type: 'rehearsal', durationSeconds: rehearsalSeconds, label: 'Rehearsal' });
+  if (!warmUpsOnly) {
+    phases.push({ type: 'rehearsal', durationSeconds: rehearsalSeconds, label: 'Rehearsal' });
+  }
   return phases;
 }
 
@@ -349,7 +379,7 @@ function phaseCue(phase) {
       ? 'Step outside, then come right back in'
       : 'Step outside';
   }
-  if (phase.type === 'settle') return 'Back inside — be with your dog';
+  if (phase.type === 'settle') return 'Back inside, be with your pet';
   if (phase.type === 'rehearsal') return 'Leave for the full rehearsal';
   return '';
 }
@@ -363,6 +393,14 @@ function roundDuration(seconds) {
 
 /* ---- Next-rehearsal suggestion ---- */
 const GROWTH_MULTIPLIERS = { slow: 0.5, typical: 1.0, fast: 1.5 };
+
+// Recovery-mode pace, chosen by the user on the welcome-back screen.
+// Replaces (not stacks with) growthIntensity while a recovery is active —
+// the in-context choice is honored literally, no double scaling.
+const RECOVERY_PACE_MULTIPLIERS = { gentle: 0.5, typical: 1.0, quick: 1.5 };
+const paceFromGrowth = (g) => (g === 'slow' ? 'gentle' : g === 'fast' ? 'quick' : 'typical');
+const isRecoveryMarked = (s) =>
+  s.interpretedAs === 'inactivity-recovery' || s.interpretedAs === 'recovery';
 
 // Demonstrated peak (DP), in seconds: the longest session the dog has
 // successfully completed at Great or Good. Walks history forward, bumping
@@ -395,6 +433,26 @@ function demonstratedPeak(sorted) {
     }
   }
   return peak;
+}
+
+// Recovery mode: active iff the most recent session is recovery-marked AND
+// no session in the trailing marked run was rated Great/Good at or above
+// the demonstrated peak (such a session re-demonstrates the old best and
+// ends the recovery). Derived entirely from history — no separate storage.
+// Pace = the latest marked session that carries one; 'typical' otherwise
+// (which gracefully upgrades pre-existing histories from the old one-shot
+// bridge flow, whose sessions carry 'inactivity-recovery' but no pace).
+function activeRecovery(sorted) {
+  if (!sorted.length || !isRecoveryMarked(sorted[sorted.length - 1])) return null;
+  const peak = demonstratedPeak(sorted);
+  if (peak <= 0) return null;
+  let pace = null;
+  for (let i = sorted.length - 1; i >= 0 && isRecoveryMarked(sorted[i]); i--) {
+    const s = sorted[i];
+    if ((s.rating === 1 || s.rating === 2) && s.rehearsalSeconds >= peak) return null;
+    if (pace === null && s.recoveryPace) pace = s.recoveryPace;
+  }
+  return { pace: pace || 'typical', peak };
 }
 
 // Increment ladder used by the step-up branch. Magnitude scales with basis
@@ -453,14 +511,15 @@ function computeNextRehearsal(history, opts = {}) {
     };
   }
 
-  // Inactivity: ease back in after a week or more away. Reduction is tiered
-  // by gap length — a short break warrants a small dip, a long one a deeper
-  // one (the dog may have genuinely lost capacity). Requires an established
-  // peak; otherwise we have no anchor to scale against and fall through to
-  // normal logic. The recovery session is marked `interpretedAs:
-  // 'inactivity-recovery'` when it's logged, which triggers the bridge
-  // branch below for the *next* session — but only while the recovery
-  // itself is still recent; another long gap re-enters inactivity here.
+  // Inactivity: a week or more away. The user chooses how to restart on
+  // the Setup screen: ease back in (tiered reduction below, default) or
+  // pick up where they left off (the `alternative`). Reduction is tiered
+  // by gap length — a short break warrants a small dip, a long one a
+  // deeper one (the pet may have genuinely lost capacity). Requires an
+  // established peak; otherwise we have no anchor to scale against and
+  // fall through to normal logic. Choosing ease-back marks the session
+  // `interpretedAs: 'inactivity-recovery'`, anchoring the recovery-mode
+  // branch below; another long gap re-enters this choice.
   const todayYmd = ymdLocal(new Date());
   const lastYmd = last.date ? last.date.slice(0, 10) : todayYmd;
   const daysSince = daysBetweenYmd(lastYmd, todayYmd);
@@ -469,31 +528,62 @@ function computeNextRehearsal(history, opts = {}) {
     const seconds = Math.max(60, roundDuration(peakSecs * factor));
     return {
       seconds,
-      reason: `${daysSince} days since your last session — start with a shorter rehearsal.`,
+      reason: `${daysSince} days since your last session. You choose how to restart.`,
       kind: 'inactivity',
       daysSince,
       currentPeak: peakSecs,
+      alternative: {
+        seconds: lastSecs,
+        reason: 'Pick up where you left off.',
+        kind: 'repeat',
+      },
     };
   }
 
-  // Inactivity bridge: the most recent session was a recovery (rated
-  // acceptably and below peak) AND it was recent. Take one step halfway
-  // to peak before resuming normal step-up, so we don't snap back from
-  // 50% straight to peak. If the recovery was rated Fair/Bad, this
-  // branch is skipped and verify-peak (below) handles it instead — the
-  // user can then choose to recalibrate peak downward.
-  if (
-    last.interpretedAs === 'inactivity-recovery' &&
-    isAcceptable(last.rating) &&
-    peakSecs > 0 &&
-    last.rehearsalSeconds < peakSecs
-  ) {
-    const bridge = Math.max(60, roundDuration((last.rehearsalSeconds + peakSecs) / 2));
+  // Recovery mode: an ease-back is in progress (see activeRecovery). Climb
+  // back toward the old peak from the LAST session — never max(last, peak),
+  // which is exactly the snap-back this branch exists to prevent — using
+  // the normal increment ladder scaled by the user's chosen recovery pace
+  // instead of growthIntensity. The climb caps at the old peak; completing
+  // that capped session at Great/Good re-demonstrates the best and exits
+  // recovery naturally. Fair repeats, Bad steps back, and verify-peak
+  // (below) is unreachable while recovering: Fair/Bad below the old peak
+  // is expected mid-rebuild, not evidence of regression.
+  const recovery = activeRecovery(sorted);
+  if (recovery) {
+    if (last.rating === 4) {
+      return {
+        seconds: Math.max(60, roundDuration(lastSecs * 0.6)),
+        reason: 'Step back after a rough session, then keep climbing.',
+        kind: 'step-back',
+      };
+    }
+    if (last.rating === 3) {
+      return {
+        seconds: lastSecs,
+        reason: 'Repeat this length before climbing again.',
+        kind: 'repeat',
+      };
+    }
+    const inc = stepUpIncrement(lastSecs, last.rating);
+    const climb = (mult) => {
+      const scaled = Math.max(15, Math.round((inc * mult) / 15) * 15);
+      return Math.min(peakSecs, Math.max(60, lastSecs + scaled));
+    };
+    const seconds = climb(RECOVERY_PACE_MULTIPLIERS[recovery.pace] ?? 1.0);
     return {
-      seconds: bridge,
-      reason: `Bridge back toward your best (${formatTime(peakSecs)}).`,
-      kind: 'inactivity-bridge',
+      seconds,
+      reason: seconds >= peakSecs
+        ? `Back to your best (${formatTime(peakSecs)}).`
+        : `Climbing back toward your best (${formatTime(peakSecs)}).`,
+      kind: 'recovery',
       currentPeak: peakSecs,
+      pace: recovery.pace,
+      paceOptions: {
+        gentle: climb(RECOVERY_PACE_MULTIPLIERS.gentle),
+        typical: climb(RECOVERY_PACE_MULTIPLIERS.typical),
+        quick: climb(RECOVERY_PACE_MULTIPLIERS.quick),
+      },
     };
   }
 
@@ -536,7 +626,7 @@ function computeNextRehearsal(history, opts = {}) {
     })();
     return {
       seconds: peakSecs,
-      reason: `Last session was below your best — try ${formatTime(peakSecs)} again.`,
+      reason: `Last session was below your best. Try ${formatTime(peakSecs)} again.`,
       kind: 'verify-peak',
       currentPeak: peakSecs,
       alternative: {
@@ -567,14 +657,18 @@ function computeNextRehearsal(history, opts = {}) {
   }
 
   // Auto shake-up: if last 3 sessions all acceptable (1/2/unrated) AND all
-  // increasing, throw in a shorter one for unpredictability.
+  // increasing, throw in a shorter one for unpredictability. Recovery-marked
+  // sessions don't count toward the trigger: a recovery climb is increasing
+  // by design, and firing a shake-up the moment the pet re-reaches its best
+  // would undo the rebuild it just finished.
   if (sorted.length >= 4) {
     const r3 = sorted.slice(-3);
     const allIncreasing =
       r3[1].rehearsalSeconds >= r3[0].rehearsalSeconds &&
       r3[2].rehearsalSeconds >= r3[1].rehearsalSeconds;
     const allAcceptable = r3.every(s => isAcceptable(s.rating));
-    if (allIncreasing && allAcceptable) {
+    const noneRecovery = !r3.some(isRecoveryMarked);
+    if (allIncreasing && allAcceptable && noneRecovery) {
       const avg = r3.reduce((sum, s) => sum + s.rehearsalSeconds, 0) / 3;
       return {
         seconds: Math.max(60, roundDuration(avg * 0.65)),
@@ -637,7 +731,13 @@ function simulateProjection(history, goalSeconds, maxSteps = Infinity, opts = {}
         rating: 1,
         warmUps: [],
         date: new Date().toISOString(),
-        ...(next.kind === 'inactivity' ? { interpretedAs: 'inactivity-recovery' } : {}),
+        // Mark simulated recovery sessions so the projection walks the
+        // real multi-session climb back to peak, not a one-step jump.
+        ...(next.kind === 'inactivity'
+          ? { interpretedAs: 'inactivity-recovery', recoveryPace: paceFromGrowth(growthIntensity) }
+          : next.kind === 'recovery'
+            ? { interpretedAs: 'recovery', recoveryPace: next.pace }
+            : {}),
       },
     ];
   }
@@ -1369,8 +1469,8 @@ const HOME_KIND_META = {
   'repeat':            { Icon: RotateCcw,    label: 'repeat',          color: 'var(--amber)' },
   'verify-peak':       { Icon: Target,       label: 'verify best',     color: 'var(--clay)' },
   'fresh':             { Icon: Play,         label: 'first session',   color: 'var(--ink-muted)' },
-  'inactivity':        { Icon: CalendarIcon, label: 'ease back',       color: 'var(--brick)' },
-  'inactivity-bridge': { Icon: CalendarIcon, label: 'bridge',          color: 'var(--amber)' },
+  'inactivity':        { Icon: CalendarIcon, label: 'welcome back',    color: 'var(--brick)' },
+  'recovery':          { Icon: CalendarIcon, label: 'recovery',        color: 'var(--amber)' },
 };
 
 // Speed presets exposed via the dev tool below the chart on the home tile.
@@ -1382,10 +1482,9 @@ const CHART_ANIM_OPTIONS = [
 ];
 
 function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSeconds, goalProgress,
-                onStart, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
+                onStart, onStartWarmUps, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
                 resumable, onResume, onDiscardActive,
                 showGoalReachedRec, onUpdateGoal, onDismissGoalReached,
-                showInactivityRec, onDismissInactivity,
                 chartAnimSpeed = 'fast' }) {
   const hasHistory = history && history.length > 0;
   const projection = hasHistory ? simulateProjection(history, goalSeconds, 5, { growthIntensity }) : [];
@@ -1431,48 +1530,6 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
             </div>
           </div>
         </div>
-
-        {/* Inactivity recommendation. Shows when the user has been away
-            7+ days and the algorithm has shortened the next rehearsal.
-            Dismissal is keyed on the last session's number, so logging
-            any new session naturally re-arms the tile for a future gap. */}
-        {showInactivityRec && suggestion?.kind === 'inactivity' && (
-          <div
-            className="card p-4 mb-4"
-            style={{ borderColor: 'var(--brick)' }}
-          >
-            <div className="flex items-start gap-3 mb-3">
-              <div
-                className="rounded-full flex items-center justify-center shrink-0"
-                style={{ width: 32, height: 32, background: 'var(--brick)' }}
-              >
-                <CalendarIcon size={16} strokeWidth={2.5} style={{ color: 'var(--on-clay)' }} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="text-sm mb-1" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                  {suggestion.daysSince} days since your last session.
-                </div>
-                <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-                  We've shortened your next rehearsal to {formatTime(suggestion.seconds)} to ease back in. You'll bridge back toward {formatTime(suggestion.currentPeak)} over the next session or two.
-                </div>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={onStart}
-                className="btn-primary flex-1 py-2 rounded-full text-sm"
-              >
-                Start session
-              </button>
-              <button
-                onClick={onDismissInactivity}
-                className="btn-secondary px-4 py-2 rounded-full text-sm"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Goal-reached recommendation. Shows when the user has hit their
             current goal (peak acceptable session ≥ goalSeconds) and they
@@ -1529,10 +1586,10 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
               <button
                 type="button"
                 onClick={onHistory}
-                aria-label="View history"
+                aria-label="View performance"
                 className="btn-secondary text-xs px-2.5 py-1 rounded-full"
               >
-                View history →
+                View performance →
               </button>
             </div>
             <ProgressionChart
@@ -1592,7 +1649,7 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
               <div className="flex-1">
                 <div className="text-sm font-medium mb-1">Session in progress</div>
                 <div className="text-xs mb-3" style={{ color: 'var(--ink-soft)' }}>
-                  Session #{resumable.number} · phase {resumable.currentPhaseIndex + 1} of {resumable.phases.length}
+                  {resumable.warmUpsOnly ? 'Warm-ups' : `Session #${resumable.number}`} · phase {resumable.currentPhaseIndex + 1} of {resumable.phases.length}
                 </div>
                 <div className="flex gap-2">
                   <button onClick={onResume} className="btn-primary px-4 py-2 rounded-full text-sm">Resume</button>
@@ -1608,7 +1665,304 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
           <button onClick={onStart} className="btn-primary w-full py-5 rounded-full text-lg">
             Start session
           </button>
+          <button
+            onClick={onStartWarmUps}
+            className="btn-ghost w-full mt-2 py-2.5 text-sm flex items-center justify-center gap-1"
+          >
+            Just some warm-ups <ChevronRight size={15} />
+          </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
+   TIME WHEELS — branded duration entry backed by native <select> pickers.
+   The numerals keep the app's serif styling; tapping one opens the
+   system picker (a wheel on iOS) instead of the keyboard.
+   ===================================================================== */
+
+// "45s", "1m", "1m 30s" — compact label for seconds-scale durations.
+function secondsLabel(v) {
+  if (v < 60) return `${v}s`;
+  const m = Math.floor(v / 60), s = v % 60;
+  return s ? `${m}m ${s}s` : `${m}m`;
+}
+
+// Default: 5s steps up to 2min, 15s steps beyond — fine control where
+// warm-ups actually live without a 120-item wheel. Pass `step` for a fixed
+// increment. The current value is always included so off-step values
+// still display.
+function secondsOptions(min, max, value, step = null) {
+  const opts = [];
+  for (let v = min; v <= max; v += step ?? (v < 120 ? 5 : 15)) opts.push(v);
+  if (typeof value === 'number' && !opts.includes(value)) {
+    opts.push(value);
+    opts.sort((a, b) => a - b);
+  }
+  return opts;
+}
+
+function SecondsWheel({ value, onChange, min = 0, max = 600, step = null, allowAuto = false, className = '', style, ariaLabel }) {
+  return (
+    <select
+      value={allowAuto && value == null ? 'auto' : String(value)}
+      onChange={e => onChange(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+      className={className}
+      style={style}
+      aria-label={ariaLabel}
+    >
+      {allowAuto && <option value="auto">Auto</option>}
+      {secondsOptions(min, max, value, step).map(v => (
+        <option key={v} value={String(v)}>{secondsLabel(v)}</option>
+      ))}
+    </select>
+  );
+}
+
+const DURATION_WHEEL_SIZES = {
+  lg: { box: 'serif tabular text-5xl py-3 px-2 rounded-xl', width: '5rem',   unit: 'serif text-2xl', gap: 'ml-2' },
+  md: { box: 'serif tabular text-3xl py-2 px-2 rounded-xl', width: '4.25rem', unit: 'serif text-xl',  gap: 'ml-1' },
+  sm: { box: 'serif tabular text-2xl py-1 px-1 rounded-lg', width: '3.25rem', unit: 'serif text-base', gap: 'ml-1' },
+};
+
+// Seconds are quarter-minute only; finer than that isn't meaningful for
+// a rehearsal. Off-grid stored values still display via inclusion.
+const DURATION_SECONDS_CHOICES = [0, 15, 30, 45];
+
+// Hours + minutes + seconds entry, sized to match the text fields it replaced.
+function DurationWheels({ seconds, onChange, size = 'md' }) {
+  const s = DURATION_WHEEL_SIZES[size];
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const sec = seconds % 60;
+  const secOpts = DURATION_SECONDS_CHOICES.includes(sec)
+    ? DURATION_SECONDS_CHOICES
+    : [...DURATION_SECONDS_CHOICES, sec].sort((a, b) => a - b);
+  return (
+    <div className="flex items-baseline gap-1 flex-wrap">
+      <select
+        value={h}
+        onChange={e => onChange(parseInt(e.target.value, 10) * 3600 + m * 60 + sec)}
+        aria-label="Hours"
+        className={`input-text wheel-select ${s.box}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>h</span>
+      <select
+        value={m}
+        onChange={e => onChange(h * 3600 + parseInt(e.target.value, 10) * 60 + sec)}
+        aria-label="Minutes"
+        className={`input-text wheel-select ${s.box} ${s.gap}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {Array.from({ length: 60 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>m</span>
+      <select
+        value={sec}
+        onChange={e => onChange(h * 3600 + m * 60 + parseInt(e.target.value, 10))}
+        aria-label="Seconds"
+        className={`input-text wheel-select ${s.box} ${s.gap}`}
+        style={{ fontWeight: 500, width: s.width }}
+      >
+        {secOpts.map(v => <option key={v} value={v}>{v}</option>)}
+      </select>
+      <span className={s.unit} style={{ color: 'var(--ink-muted)' }}>s</span>
+    </div>
+  );
+}
+
+// A warm-up pill whose number opens the system picker. Pass onRemove to
+// show a × (Edit Session needs it; Setup resizes via the count preference).
+function WarmUpPill({ value, onChange, onRemove, max = 600 }) {
+  return (
+    <span className={`pill relative inline-flex items-center py-2 tabular text-sm ${onRemove ? 'gap-1.5 pl-4 pr-2.5' : 'px-4'}`}>
+      {secondsLabel(value)}
+      <SecondsWheel value={value} onChange={onChange} min={0} max={max} className="wheel-overlay" ariaLabel="Warm-up duration" />
+      {onRemove && (
+        <button onClick={onRemove} className="btn-ghost relative z-10 p-2 -m-1.5" aria-label="Remove warm-up">
+          <X size={14} />
+        </button>
+      )}
+    </span>
+  );
+}
+
+/* =====================================================================
+   PACE SELECTOR — gentle/typical/quick pills for recovery mode. Scales
+   the climb back to the old peak after time away (replaces growth
+   intensity while a recovery is active).
+   ===================================================================== */
+const PACE_CAPTIONS = {
+  gentle: 'Smaller steps on the way back.',
+  typical: 'Steady steps on the way back.',
+  quick: 'Bigger steps on the way back.',
+};
+
+function PaceSelector({ value, onChange }) {
+  return (
+    <div>
+      <div className="flex items-center gap-2">
+        {['gentle', 'typical', 'quick'].map(p => (
+          <button
+            key={p}
+            onClick={() => onChange(p)}
+            className="pill px-3.5 py-1.5 text-xs capitalize"
+            style={value === p
+              ? { borderColor: 'var(--clay)', color: 'var(--clay)', fontWeight: 600 }
+              : { color: 'var(--ink-soft)' }}
+            aria-pressed={value === p}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+      <div className="text-xs mt-1.5" style={{ color: 'var(--ink-muted)' }}>
+        {PACE_CAPTIONS[value] || ''}
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
+   WELCOME BACK — intermediary screen between Home and Setup after 7+
+   days away. The user chooses ease-back vs pick-up here; ease-back adds
+   the pace choice and a live preview chart of the projected climb back
+   to the old best. "Next" carries the choice into the normal Setup
+   screen via App's pendingRecovery state.
+   ===================================================================== */
+function WelcomeBack({ suggestion, history, growthIntensity = 'typical', onBack, onNext }) {
+  const [easeBack, setEaseBack] = useState(true);
+  const [pace, setPace] = useState(paceFromGrowth(growthIntensity));
+  // Where the recovery starts. Pre-filled with the gap-tiered suggestion
+  // but freely editable; the preview below recomputes live.
+  const [startSeconds, setStartSeconds] = useState(suggestion.seconds);
+  const startsBelowPeak = startSeconds < suggestion.currentPeak;
+
+  // Hypothetical projection for the preview: the ease-back session (assumed
+  // Great) anchors a recovery, then simulateProjection walks the climb at
+  // the chosen pace. Target is the old best, so the simulation stops there.
+  const sorted = [...history].sort((a, b) => a.number - b.number);
+  const lastNum = sorted.length ? sorted[sorted.length - 1].number : 0;
+  const anchor = {
+    number: lastNum + 1,
+    date: ymdLocal(new Date()),
+    warmUps: [],
+    notes: '',
+    rehearsalSeconds: startSeconds,
+    rating: 1,
+    interpretedAs: 'inactivity-recovery',
+    recoveryPace: pace,
+  };
+  const climb = simulateProjection([...sorted, anchor], suggestion.currentPeak, Infinity, { growthIntensity });
+  const preview = [
+    { number: anchor.number, seconds: startSeconds, kind: 'inactivity', reason: '' },
+    ...climb,
+  ];
+
+  return (
+    <div className="fade-up flex flex-col flex-1 min-h-0">
+      <TopBar
+        title="WELCOME BACK"
+        left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
+      />
+      <div className="flex-1 min-h-0 px-6 pb-24 overflow-y-auto">
+        <div className="text-sm leading-snug mb-4" style={{ color: 'var(--ink)' }}>
+          It has been {suggestion.daysSince} days since your last session. How would you like to restart?
+        </div>
+        <div className="space-y-2">
+          <button
+            onClick={() => setEaseBack(true)}
+            className="card w-full text-left p-3 transition-all"
+            style={{
+              borderColor: easeBack ? 'var(--clay)' : 'var(--line)',
+              borderWidth: easeBack ? 2 : 1,
+              padding: easeBack ? '11px' : '12px',
+            }}
+            aria-pressed={easeBack}
+          >
+            <div className="flex items-center gap-2 mb-1">
+              <CalendarIcon size={14} style={{ color: 'var(--brick)' }} />
+              <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                Ease back in ({formatTime(suggestion.seconds)})
+              </span>
+            </div>
+            <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+              Start shorter to rebuild confidence, then climb back to your best ({formatTime(suggestion.currentPeak)}).
+            </div>
+          </button>
+          <button
+            onClick={() => setEaseBack(false)}
+            className="card w-full text-left p-3 transition-all"
+            style={{
+              borderColor: !easeBack ? 'var(--clay)' : 'var(--line)',
+              borderWidth: !easeBack ? 2 : 1,
+              padding: !easeBack ? '11px' : '12px',
+            }}
+            aria-pressed={!easeBack}
+          >
+            <div className="flex items-center gap-2 mb-1">
+              <RotateCcw size={14} style={{ color: 'var(--amber)' }} />
+              <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                Pick up where you left off ({formatTime(suggestion.alternative.seconds)})
+              </span>
+            </div>
+            <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+              Repeat your last rehearsal and continue as usual. Your best stays at {formatTime(suggestion.currentPeak)}.
+            </div>
+          </button>
+        </div>
+        {easeBack && (
+          <div className="fade-up">
+            <div className="mt-5 mb-5">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Start at
+              </div>
+              <DurationWheels seconds={startSeconds} onChange={setStartSeconds} size="md" />
+              <div className="text-xs mt-1.5" style={{ color: 'var(--ink-muted)' }}>
+                Suggested {formatTime(suggestion.seconds)} after {suggestion.daysSince} days away. Set any starting time you like.
+              </div>
+            </div>
+            <div className="mb-5">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Recovery pace
+              </div>
+              <PaceSelector value={pace} onChange={setPace} />
+            </div>
+            <div className="card p-4">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                The road back
+              </div>
+              <ProgressionChart
+                history={history}
+                goalSeconds={suggestion.currentPeak}
+                projection={preview}
+                compact
+                height={170}
+                historyTake={3}
+                showTitle={false}
+                animationSpeed="fast"
+              />
+              <div className="text-xs mt-2" style={{ color: 'var(--ink-soft)' }}>
+                {startsBelowPeak
+                  ? `About ${preview.length} sessions back to your best (${formatTime(suggestion.currentPeak)}), if each one goes well. The dashed line marks your best.`
+                  : `That start is at or above your best (${formatTime(suggestion.currentPeak)}), so there is no climb to preview.`}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
+        <button
+          onClick={() => onNext(easeBack ? 'ease' : 'pickup', pace, easeBack ? startSeconds : suggestion.alternative.seconds)}
+          className="btn-primary w-full py-4 rounded-full text-base"
+        >
+          Next
+        </button>
       </div>
     </div>
   );
@@ -1617,31 +1971,38 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
 /* =====================================================================
    SETUP
    ===================================================================== */
-function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
-  const [hDraft, setHDraft] = useState(String(Math.floor(suggestion.seconds / 3600)));
-  const [mDraft, setMDraft] = useState(String(Math.floor((suggestion.seconds % 3600) / 60)));
+function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion,
+                 warmUpMaxSeconds, warmUpCountPref, settleSeconds,
+                 onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
+                 warmUpsOnly = false, petName = '', growthIntensity = 'typical',
+                 recoveryChoice = null, initialRecoveryPace = null }) {
+  // Suggestions come off roundDuration's 15s grid, so the wheels (h/m
+  // plus quarter-minute seconds) represent them exactly.
+  const [goalSeconds, setGoalSeconds] = useState(suggestion.seconds);
   const [currentSuggestion, setCurrentSuggestion] = useState(suggestion);
-  const [warmUps, setWarmUps] = useState(() => generateWarmUps(undefined, suggestion.seconds));
+  const [warmUps, setWarmUps] = useState(() => generateWarmUps(warmUpCountPref ?? undefined, suggestion.seconds, warmUpMaxSeconds));
   const [notes, setNotes] = useState('');
-  const [editingIdx, setEditingIdx] = useState(null);
+  const [showWarmUpPrefs, setShowWarmUpPrefs] = useState(false);
   // Tracks whether the user has chosen the "recalibrate" branch on the
   // verify-peak dialog. When true, starting the session will mark the
   // prior failed session as a regression (which lowers DP).
   const [recalibrate, setRecalibrate] = useState(false);
   const isVerifyPeak = suggestion.kind === 'verify-peak' && suggestion.alternative;
-
-  const setDraftsFromSeconds = (seconds) => {
-    setHDraft(String(Math.floor(seconds / 3600)));
-    setMDraft(String(Math.floor((seconds % 3600) / 60)));
-  };
+  // Recovery pace scales the climb back to the old peak. The welcome-back
+  // screen (before Setup) supplies initialRecoveryPace for the ease-back
+  // flow; mid-recovery the suggestion carries the pace in effect.
+  const isRecoveryClimb = suggestion.kind === 'recovery';
+  const [recoveryPace, setRecoveryPace] = useState(
+    initialRecoveryPace || suggestion.pace || paceFromGrowth(growthIntensity)
+  );
 
   const choosePeakOption = () => {
-    setDraftsFromSeconds(suggestion.seconds);
+    setGoalSeconds(suggestion.seconds);
     setCurrentSuggestion(suggestion);
     setRecalibrate(false);
   };
   const chooseRecalibrateOption = () => {
-    setDraftsFromSeconds(suggestion.alternative.seconds);
+    setGoalSeconds(suggestion.alternative.seconds);
     setCurrentSuggestion({
       seconds: suggestion.alternative.seconds,
       reason: suggestion.alternative.reason,
@@ -1650,17 +2011,19 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
     setRecalibrate(true);
   };
 
-  // Accept empty as 0 so the fields can be cleared while editing.
-  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
-  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
-  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
-  const goalValid = goalSeconds > 0 && durH <= 23 && durM <= 59;
-
-  const changeWarmUp = (idx, newValue) => {
-    const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
-    setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
+  // Mid-recovery the suggestion precomputes the climb at every pace, so
+  // switching pace updates the pre-filled duration without re-deriving
+  // algorithm math here.
+  const changePace = (p) => {
+    setRecoveryPace(p);
+    if (isRecoveryClimb && suggestion.paceOptions) {
+      setGoalSeconds(suggestion.paceOptions[p]);
+    }
   };
-  const removeWarmUp = (idx) => setWarmUps(w => (w.length <= WARMUP_MIN ? w : w.filter((_, i) => i !== idx)));
+
+  const goalValid = goalSeconds > 0;
+
+  const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
   const addWarmUp = () => setWarmUps(w => (w.length >= WARMUP_MAX ? w : [...w, 0]));
 
   // Resize the warm-up list to exactly `n`. Truncates from the tail when
@@ -1674,10 +2037,22 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
       if (prev.length > target) return prev.slice(0, target);
       const next = [...prev];
       while (next.length < target) {
-        next.push(pickWarmUpValue(sizeRef));
+        next.push(pickWarmUpValue(sizeRef, warmUpMaxSeconds));
       }
       return next;
     });
+  };
+
+  // Preference changes persist (via the onWarmUp*Change props) and take
+  // effect on the current draft immediately: a new max regenerates the
+  // list at its current length; a new count resizes it.
+  const changeWarmUpMax = (max) => {
+    onWarmUpMaxChange(max);
+    setWarmUps(prev => generateWarmUps(prev.length, goalSeconds || suggestion.seconds, max));
+  };
+  const changeWarmUpCountPref = (n) => {
+    onWarmUpCountPrefChange(n);
+    if (typeof n === 'number') setWarmUpCount(n);
   };
 
   // Icon + accent color for suggestion kind
@@ -1689,24 +2064,30 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
     'verify-peak':       { Icon: Target,       color: 'var(--clay)' },
     'fresh':             { Icon: Play,         color: 'var(--ink-muted)' },
     'inactivity':        { Icon: CalendarIcon, color: 'var(--brick)' },
-    'inactivity-bridge': { Icon: CalendarIcon, color: 'var(--amber)' },
+    'recovery':          { Icon: CalendarIcon, color: 'var(--amber)' },
   }[currentSuggestion.kind] || { Icon: TrendingUp, color: 'var(--ink-muted)' };
   const { Icon: KindIcon, color: kindColor } = kindMeta;
 
   const applyShakeUp = () => {
     if (!shakeUpSuggestion) return;
-    setDraftsFromSeconds(shakeUpSuggestion.seconds);
+    setGoalSeconds(shakeUpSuggestion.seconds);
     setCurrentSuggestion(shakeUpSuggestion);
   };
 
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title={`SESSION ${nextNumber}`}
+        title={warmUpsOnly ? 'WARM-UPS' : `SESSION ${nextNumber}`}
         left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-6 pb-24 overflow-y-auto">
-        {isVerifyPeak && (
+        {warmUpsOnly && (
+          <div className="mb-6 text-sm leading-snug" style={{ color: 'var(--ink-soft)' }}>
+            A pre-departure routine: run your warm-ups, then leave for real.
+            Nothing is timed after the last warm-up and nothing is saved to your performance record.
+          </div>
+        )}
+        {!warmUpsOnly && isVerifyPeak && (
           <div className="mb-6">
             <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--clay)', fontWeight: 500 }}>
               Below your best
@@ -1728,7 +2109,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
                 <div className="flex items-center gap-2 mb-1">
                   <Target size={14} style={{ color: 'var(--clay)' }} />
                   <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Try your best again — {formatTime(suggestion.seconds)}
+                    Try your best again ({formatTime(suggestion.seconds)})
                   </span>
                 </div>
                 <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
@@ -1748,7 +2129,7 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
                 <div className="flex items-center gap-2 mb-1">
                   <TrendingDown size={14} style={{ color: 'var(--amber)' }} />
                   <span className="text-sm" style={{ color: 'var(--ink)', fontWeight: 500 }}>
-                    Step back — {formatTime(suggestion.alternative.seconds)}
+                    Step back ({formatTime(suggestion.alternative.seconds)})
                   </span>
                 </div>
                 <div className="text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
@@ -1758,31 +2139,22 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
             </div>
           </div>
         )}
-        <div className="mb-8">
+        {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>Rehearsal goal</div>
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Hours"
-              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center"
-              style={{ fontWeight: 500, width: '6.5rem' }}
-            />
-            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Minutes"
-              className="input-text serif tabular text-5xl py-3 px-4 rounded-xl text-center ml-2"
-              style={{ fontWeight: 500, width: '6.5rem' }}
-            />
-            <span className="serif text-2xl" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={goalSeconds} onChange={setGoalSeconds} size="lg" />
+          {isRecoveryClimb && (
+            <div className="mt-3">
+              <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>
+                Recovery pace
+              </div>
+              <PaceSelector value={recoveryPace} onChange={changePace} />
+            </div>
+          )}
           {!isVerifyPeak && (
             <div className="flex items-start gap-1.5 mt-2">
               <KindIcon size={12} style={{ color: kindColor, marginTop: 3, flexShrink: 0 }} />
               <div className="text-xs" style={{ color: 'var(--ink-soft)' }}>
-                <span>Suggested <span className="tabular mono">{formatTime(currentSuggestion.seconds)}</span> — <span className="serif italic">{currentSuggestion.reason}</span></span>
+                <span>Suggested <span className="tabular mono">{formatTime(currentSuggestion.seconds)}</span> · <span className="serif italic">{currentSuggestion.reason}</span></span>
               </div>
             </div>
           )}
@@ -1794,76 +2166,98 @@ function Setup({ nextNumber, suggestion, onBack, onStart, shakeUpSuggestion }) {
               <Shuffle size={12} /> Try a shake-up ({formatTime(shakeUpSuggestion.seconds)})
             </button>
           )}
-        </div>
+        </div>}
 
         <div className="mb-8">
           <div className="flex items-center justify-between mb-3">
-            <label className="text-xs tracking-widest uppercase flex items-center gap-2" style={{ color: 'var(--ink-muted)' }}>
-              <span>Warm-ups</span>
-              <select
-                value={Math.max(WARMUP_MIN, Math.min(WARMUP_MAX, warmUps.length))}
-                onChange={e => setWarmUpCount(parseInt(e.target.value, 10))}
-                className="input-text tabular text-xs tracking-normal py-1 pl-2 pr-1 rounded-md"
-                aria-label="Number of warm-ups"
-              >
-                {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
+            <label className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Warm-ups <span className="tabular tracking-normal">({warmUps.length})</span>
             </label>
-            <button onClick={() => setWarmUps(generateWarmUps(warmUps.length, goalSeconds || suggestion.seconds))} className="btn-ghost text-xs flex items-center gap-1.5 py-1">
-              <Shuffle size={14} /> Shuffle
-            </button>
+            <div className="flex items-center gap-4">
+              <button onClick={() => setWarmUps(generateWarmUps(warmUps.length, goalSeconds || suggestion.seconds, warmUpMaxSeconds))} className="btn-ghost text-xs flex items-center gap-1.5 py-1">
+                <Shuffle size={14} /> Shuffle
+              </button>
+              <button
+                onClick={() => setShowWarmUpPrefs(s => !s)}
+                className="btn-ghost p-1.5"
+                aria-label="Warm-up preferences"
+                aria-expanded={showWarmUpPrefs}
+                style={{ color: showWarmUpPrefs ? 'var(--clay)' : undefined }}
+              >
+                <SlidersHorizontal size={16} />
+              </button>
+            </div>
           </div>
+          {showWarmUpPrefs && (
+            <div className="card p-0 mb-3 fade-up">
+              <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
+                <SecondsWheel
+                  value={warmUpMaxSeconds} onChange={changeWarmUpMax}
+                  min={30} max={WARMUP_MAX_TIME_CAP} step={30} allowAuto
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  ariaLabel="Max warm-up time"
+                />
+              </div>
+              <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--line)' }}>
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Settle between warm-ups</span>
+                <SecondsWheel
+                  value={settleSeconds} onChange={onSettleChange}
+                  min={SETTLE_MIN} max={SETTLE_MAX} step={30}
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  ariaLabel="Settle time between warm-ups"
+                />
+              </div>
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-sm" style={{ color: 'var(--ink)' }}>Number of warm-ups</span>
+                <select
+                  value={warmUpCountPref == null ? 'auto' : String(warmUpCountPref)}
+                  onChange={e => changeWarmUpCountPref(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+                  className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+                  aria-label="Number of warm-ups"
+                >
+                  <option value="auto">Auto</option>
+                  {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
+                    <option key={n} value={String(n)}>{n}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
-            {warmUps.map((v, i) =>
-              editingIdx === i ? (
-                <div key={i} className="flex items-center gap-1">
-                  <input
-                    type="number" inputMode="numeric" value={v}
-                    step={5} min={0} max={600} autoFocus
-                    onChange={e => changeWarmUp(i, e.target.value)}
-                    onBlur={() => setEditingIdx(null)}
-                    onKeyDown={e => { if (e.key === 'Enter') setEditingIdx(null); }}
-                    className="input-text tabular mono text-center w-20 py-2 rounded-full"
-                  />
-                  <button onClick={() => { removeWarmUp(i); setEditingIdx(null); }} className="btn-ghost p-1">
-                    <X size={16} />
-                  </button>
-                </div>
-              ) : (
-                <button key={i} onClick={() => setEditingIdx(i)} className="pill px-4 py-2 tabular text-sm">
-                  {v}s
-                </button>
-              )
-            )}
+            {warmUps.map((v, i) => (
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} max={warmUpMaxSeconds ?? 600} />
+            ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
             </button>
           </div>
           <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
-            Tap to edit. Between each warm-up is a 1-minute settle with your dog.
+            Tap a time to edit. Between each warm-up is a {secondsLabel(settleSeconds)} settle with your pet.
           </div>
         </div>
 
-        <div className="mb-8">
+        {!warmUpsOnly && <div className="mb-8">
           <div className="text-xs tracking-widest uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>
             Notes <span className="lowercase tracking-normal" style={{ opacity: 0.6 }}>(optional)</span>
           </div>
           <textarea
             value={notes} onChange={e => setNotes(e.target.value)}
-            rows={3} placeholder="How's he doing today?"
+            rows={3} placeholder={`How's ${petName || 'your pet'} doing today?`}
             className="input-text w-full p-3 rounded-xl text-sm resize-none"
           />
-        </div>
+        </div>}
       </div>
       <div className="px-6 pb-6 pt-4" style={{ background: 'linear-gradient(to top, var(--bg) 70%, transparent)' }}>
         <button
-          disabled={!goalValid || warmUps.length === 0}
-          onClick={() => onStart({ number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind })}
+          disabled={(!warmUpsOnly && !goalValid) || warmUps.length === 0}
+          onClick={() => onStart(warmUpsOnly
+            ? { number: nextNumber, warmUps, rehearsalSeconds: 0, settleSeconds, notes, warmUpsOnly: true }
+            : { number: nextNumber, warmUps, rehearsalSeconds: goalSeconds, settleSeconds, notes, interpretLastAsRegression: recalibrate, suggestionKind: suggestion.kind,
+                recoveryChoice: recoveryChoice ?? undefined, recoveryPace })}
           className="btn-primary w-full py-4 rounded-full text-base"
         >
-          Begin session
+          {warmUpsOnly ? 'Begin warm-ups' : 'Begin session'}
         </button>
       </div>
     </div>
@@ -2047,7 +2441,7 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title={`SESSION ${session.number}`}
+        title={session.warmUpsOnly ? 'WARM-UPS' : `SESSION ${session.number}`}
         left={<button onClick={abort} className="btn-ghost p-2" aria-label="Abort session"><X size={22} /></button>}
         right={
           <div className="flex items-center">
@@ -2075,7 +2469,9 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
           style={{ color: cueAccent, maxWidth: '280px', lineHeight: 1.3 }}
         >
           {session.phaseState === 'complete'
-            ? (isLast ? 'Done — welcome back' : 'Time up — come on in')
+            ? (isLast
+                ? (session.warmUpsOnly ? 'All warmed up, head out when ready' : 'Done, welcome back')
+                : 'Time up, come on in')
             : phaseCue(phase)}
         </div>
         <div
@@ -2125,7 +2521,7 @@ function SessionView({ session, soundEnabled, toggleSound, volume = 100, onUpdat
           )}
           {session.phaseState === 'complete' && (
             <button onClick={nextPhaseAction} className="btn-primary w-full py-4 rounded-full flex items-center justify-center gap-2">
-              {isLast ? <><Check size={18} /> Finish session</>
+              {isLast ? <><Check size={18} /> {session.warmUpsOnly ? 'Finish warm-ups' : 'Finish session'}</>
                       : <>Next: {nextPhase.label} <ChevronRight size={18} /></>}
             </button>
           )}
@@ -2366,23 +2762,17 @@ function Summary({ session, onSave, onDiscard }) {
    ===================================================================== */
 function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConfirm }) {
   const [date, setDate] = useState(session.date || '');
-  const [hDraft, setHDraft] = useState(String(Math.floor(session.rehearsalSeconds / 3600)));
-  const [mDraft, setMDraft] = useState(String(Math.floor((session.rehearsalSeconds % 3600) / 60)));
+  // Kept in raw seconds so an untouched duration round-trips exactly;
+  // the wheels only quantize (to the quarter-minute grid) the field the
+  // user actually changes.
+  const [durSeconds, setDurSeconds] = useState(session.rehearsalSeconds);
   const [warmUps, setWarmUps] = useState([...session.warmUps]);
   const [notes, setNotes] = useState(session.notes || '');
   const [rating, setRating] = useState(session.rating ?? null);
-  const [editingIdx, setEditingIdx] = useState(null);
 
-  // Accept empty as 0 so the fields can be cleared while editing.
-  const durH = hDraft === '' ? 0 : parseInt(hDraft, 10);
-  const durM = mDraft === '' ? 0 : parseInt(mDraft, 10);
-  const goalSeconds = (Number.isFinite(durH) ? durH : 0) * 3600 + (Number.isFinite(durM) ? durM : 0) * 60;
-  const valid = goalSeconds > 0 && durH <= 23 && durM <= 59;
+  const valid = durSeconds > 0;
 
-  const changeWarmUp = (idx, newValue) => {
-    const v = Math.max(0, Math.min(600, parseInt(newValue, 10) || 0));
-    setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
-  };
+  const changeWarmUp = (idx, v) => setWarmUps(w => w.map((x, i) => (i === idx ? v : x)));
   const removeWarmUp = (idx) => setWarmUps(w => w.filter((_, i) => i !== idx));
   const addWarmUp = () => setWarmUps(w => [...w, 0]);
 
@@ -2390,7 +2780,11 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
     if (!valid) return;
     onSave({
       number: session.number, date: date || null,
-      rehearsalSeconds: goalSeconds, warmUps, notes, rating,
+      rehearsalSeconds: durSeconds, warmUps, notes, rating,
+      // Carry the markers through so editing a session doesn't silently
+      // strip its regression/recovery interpretation.
+      ...(session.interpretedAs ? { interpretedAs: session.interpretedAs } : {}),
+      ...(session.recoveryPace ? { recoveryPace: session.recoveryPace } : {}),
     });
   };
 
@@ -2433,24 +2827,7 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
 
         <div className="mb-6">
           <div className="text-xs tracking-widest uppercase mb-2" style={{ color: 'var(--ink-muted)' }}>Rehearsal duration</div>
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Hours"
-              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center"
-              style={{ fontWeight: 500, width: '5rem' }}
-            />
-            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              aria-label="Minutes"
-              className="input-text serif tabular text-3xl py-2 px-4 rounded-xl text-center ml-1"
-              style={{ fontWeight: 500, width: '5rem' }}
-            />
-            <span className="serif text-xl" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={durSeconds} onChange={setDurSeconds} size="md" />
         </div>
 
         <div className="mb-6">
@@ -2458,27 +2835,9 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
             Warm-ups ({warmUps.length})
           </div>
           <div className="flex flex-wrap gap-2">
-            {warmUps.map((v, i) =>
-              editingIdx === i ? (
-                <div key={i} className="flex items-center gap-1">
-                  <input
-                    type="number" inputMode="numeric" value={v}
-                    min={0} max={600} autoFocus
-                    onChange={e => changeWarmUp(i, e.target.value)}
-                    onBlur={() => setEditingIdx(null)}
-                    onKeyDown={e => { if (e.key === 'Enter') setEditingIdx(null); }}
-                    className="input-text tabular mono text-center w-20 py-2 rounded-full"
-                  />
-                  <button onClick={() => { removeWarmUp(i); setEditingIdx(null); }} className="btn-ghost p-1">
-                    <X size={16} />
-                  </button>
-                </div>
-              ) : (
-                <button key={i} onClick={() => setEditingIdx(i)} className="pill px-4 py-2 tabular text-sm">
-                  {v}s
-                </button>
-              )
-            )}
+            {warmUps.map((v, i) => (
+              <WarmUpPill key={i} value={v} onChange={n => changeWarmUp(i, n)} onRemove={() => removeWarmUp(i)} />
+            ))}
             <button onClick={addWarmUp} className="pill px-4 py-2 text-sm flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
               <Plus size={14} /> add
             </button>
@@ -2523,35 +2882,22 @@ function EditSession({ session, isNew = false, onBack, onSave, onDelete, askConf
    ===================================================================== */
 function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal', icon: Icon = Target }) {
   const [editing, setEditing] = useState(false);
-  const initialH = Math.floor(goalSeconds / 3600);
-  const initialM = Math.floor((goalSeconds % 3600) / 60);
-  const [hDraft, setHDraft] = useState(String(initialH));
-  const [mDraft, setMDraft] = useState(String(initialM));
+  const [draftSeconds, setDraftSeconds] = useState(goalSeconds);
 
   const startEdit = () => {
-    const h = Math.floor(goalSeconds / 3600);
-    const m = Math.floor((goalSeconds % 3600) / 60);
-    setHDraft(String(h));
-    setMDraft(String(m));
+    setDraftSeconds(goalSeconds);
     setEditing(true);
   };
   const save = async () => {
-    // Accept empty as 0 so users can edit freely without deleting the field first.
-    const h = hDraft === '' ? 0 : parseInt(hDraft, 10);
-    const m = mDraft === '' ? 0 : parseInt(mDraft, 10);
-    const valid =
-      Number.isFinite(h) && h >= 0 && h <= 23 &&
-      Number.isFinite(m) && m >= 0 && m <= 59 &&
-      (h > 0 || m > 0);
-    if (!valid) {
+    if (draftSeconds <= 0) {
       await askConfirm({
         title: 'Invalid goal',
-        message: 'Enter a positive duration. Hours 0–23, minutes 0–59.',
+        message: 'Enter a positive duration.',
         confirmLabel: 'OK', cancelLabel: ' ',
       });
       return;
     }
-    onChange(h * 3600 + m * 60);
+    onChange(draftSeconds);
     setEditing(false);
   };
   const cancel = () => { setEditing(false); };
@@ -2564,27 +2910,7 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
           {label}
         </div>
         {editing ? (
-          <div className="flex items-baseline gap-1 flex-wrap">
-            <input
-              type="text" inputMode="numeric" value={hDraft}
-              onChange={e => setHDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); }}
-              autoFocus
-              aria-label="Hours"
-              className="input-text serif tabular text-2xl py-1 px-2 rounded-lg text-center"
-              style={{ fontWeight: 500, width: '3.5rem' }}
-            />
-            <span className="serif text-base" style={{ color: 'var(--ink-muted)' }}>h</span>
-            <input
-              type="text" inputMode="numeric" value={mDraft}
-              onChange={e => setMDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 2))}
-              onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel(); }}
-              aria-label="Minutes"
-              className="input-text serif tabular text-2xl py-1 px-2 rounded-lg text-center ml-1"
-              style={{ fontWeight: 500, width: '3.5rem' }}
-            />
-            <span className="serif text-base" style={{ color: 'var(--ink-muted)' }}>m</span>
-          </div>
+          <DurationWheels seconds={draftSeconds} onChange={setDraftSeconds} size="sm" />
         ) : (
           <div className="serif tabular text-2xl" style={{ fontWeight: 500 }}>
             {formatTimeLong(goalSeconds)}
@@ -2618,6 +2944,98 @@ function GoalCard({ goalSeconds, onChange, askConfirm, label = 'Rehearsal goal',
 }
 
 /* =====================================================================
+   PEAK + GOAL CARD — History header. Shows the pet's current best and
+   the (editable) goal as the two ends of one progress bar, so the
+   relationship between them is the visualization itself.
+   ===================================================================== */
+function PeakGoalCard({ history, goalSeconds, onChange, askConfirm, petName = '' }) {
+  const [editing, setEditing] = useState(false);
+  const [draftSeconds, setDraftSeconds] = useState(goalSeconds);
+  const peak = peakAcceptableSeconds(history);
+  const percent = goalSeconds > 0 ? Math.min(100, Math.round((peak / goalSeconds) * 100)) : 0;
+  const reached = peak >= goalSeconds && goalSeconds > 0;
+
+  const startEdit = () => {
+    setDraftSeconds(goalSeconds);
+    setEditing(true);
+  };
+  const save = async () => {
+    if (draftSeconds <= 0) {
+      await askConfirm({
+        title: 'Invalid goal',
+        message: 'Enter a positive duration.',
+        confirmLabel: 'OK', cancelLabel: ' ',
+      });
+      return;
+    }
+    onChange(draftSeconds);
+    setEditing(false);
+  };
+
+  return (
+    <div className="card p-4 mb-3">
+      <div className="flex items-start justify-between mb-3">
+        <div>
+          <div className="text-xs tracking-widest uppercase mb-1 flex items-center gap-1.5" style={{ color: 'var(--ink-muted)' }}>
+            <TrendingUp size={12} style={{ color: 'var(--clay)' }} /> Current best
+          </div>
+          <div className="serif tabular text-2xl" style={{ fontWeight: 500, color: 'var(--clay)' }}>
+            {peak > 0 ? formatTimeLong(peak) : '—'}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-xs tracking-widest uppercase mb-1 flex items-center gap-1.5 justify-end" style={{ color: 'var(--ink-muted)' }}>
+            <Target size={12} /> Goal
+          </div>
+          {!editing && (
+            <button onClick={startEdit} className="flex items-baseline gap-1.5 group" aria-label="Edit goal">
+              <span className="serif tabular text-2xl" style={{ fontWeight: 500 }}>{formatTimeLong(goalSeconds)}</span>
+              <Pencil size={13} style={{ color: 'var(--ink-muted)' }} />
+            </button>
+          )}
+        </div>
+      </div>
+      {editing ? (
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <DurationWheels seconds={draftSeconds} onChange={setDraftSeconds} size="sm" />
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setEditing(false)}
+              className="btn-ghost rounded-full flex items-center justify-center"
+              style={{ width: 38, height: 38, border: '1px solid var(--line)' }}
+              aria-label="Cancel"
+            >
+              <X size={20} />
+            </button>
+            <button
+              onClick={save}
+              className="rounded-full flex items-center justify-center"
+              style={{ width: 38, height: 38, background: 'var(--clay)', color: 'var(--surface)' }}
+              aria-label="Save goal"
+            >
+              <Check size={20} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${percent}%`, background: reached ? 'var(--sage)' : 'var(--clay)' }} />
+          </div>
+          <div className="text-xs mt-1.5" style={{ color: 'var(--ink-soft)' }}>
+            {reached
+              ? 'Best has reached the goal. Set a higher one if you like.'
+              : peak > 0
+                ? `${petName || 'Your pet'}'s best is ${percent}% of the way to the goal.`
+                : 'Rate a session Great or Good to set a best.'}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* =====================================================================
    HISTORY
    ===================================================================== */
 const CHART_RANGES = [
@@ -2634,8 +3052,8 @@ const KIND_LABEL = {
   'repeat':            'repeat',
   'verify-peak':       'verify best',
   'fresh':             'start',
-  'inactivity':        'ease back',
-  'inactivity-bridge': 'bridge',
+  'inactivity':        'welcome back',
+  'recovery':          'recovery',
 };
 
 /**
@@ -3018,7 +3436,7 @@ function ProgressionChart({
 }
 
 function HistoryView({ history, goalSeconds, growthIntensity = 'typical',
-                       onChangeGoal, askConfirm,
+                       onChangeGoal, askConfirm, petName = '',
                        onBack, onEdit, onAdd, onExport, onImport }) {
   const fileInputRef = useRef(null);
   const sorted = [...history].sort((a, b) => b.number - a.number);
@@ -3026,12 +3444,12 @@ function HistoryView({ history, goalSeconds, growthIntensity = 'typical',
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
-        title="HISTORY"
+        title="PERFORMANCE"
         left={<button onClick={onBack} className="btn-ghost p-2"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
 
-        <GoalCard goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} />
+        <PeakGoalCard history={history} goalSeconds={goalSeconds} onChange={onChangeGoal} askConfirm={askConfirm} petName={petName} />
 
         {history.length > 0 && (
           <ProgressionChart
@@ -3128,21 +3546,21 @@ const GROWTH_OPTIONS = [
     emoji: '🐢',
     label: 'Slow',
     sub: 'Smaller steps, easier wins',
-    desc: "Each step up adds about half as much time as typical. Good if your dog is still new to practice, or you want to feel extra-confident before each increase.",
+    desc: "Each step up adds about half as much time as typical. Good if your pet is still new to practice, or you want to feel extra-confident before each increase.",
   },
   {
     id: 'typical',
     emoji: '🚶',
     label: 'Typical',
     sub: 'Balanced pace',
-    desc: "The default progression. Increments scale with your current duration — 30 s at short sessions, a few minutes once you're past 20 min.",
+    desc: "The default progression. Increments scale with your current duration: 30 s at short sessions, a few minutes once you're past 20 min.",
   },
   {
     id: 'fast',
     emoji: '🚀',
     label: 'Fast',
     sub: 'Bigger jumps between sessions',
-    desc: "About 1.5× the typical increment. Use if your dog is consistently rating Great and progress feels slower than it should.",
+    desc: "About 1.5× the typical increment. Use if your pet is consistently rating Great and progress feels slower than it should.",
   },
 ];
 
@@ -3154,6 +3572,9 @@ const THEME_OPTIONS = [
 
 function SettingsView({
   volume, notificationsEnabled, growthIntensity, themeMode, notifPermission,
+  petName, onPetNameChange,
+  warmUpMaxSeconds, warmUpCountPref, settleSeconds,
+  onWarmUpMaxChange, onWarmUpCountPrefChange, onSettleChange,
   onVolumeChange, onNotificationsChange, onGrowthIntensityChange, onThemeModeChange,
   onPreviewSound, onTestNotification, onOpenTestProfiles, onBack,
 }) {
@@ -3178,6 +3599,76 @@ function SettingsView({
         left={<button onClick={onBack} className="btn-ghost p-2" aria-label="Back"><ChevronLeft size={22} /></button>}
       />
       <div className="flex-1 min-h-0 px-5 pb-6 overflow-y-auto scrollbar-thin">
+
+        {/* Pet name. Personalizes copy across the app; when empty the
+            copy falls back to neutral phrasing ("your pet"). */}
+        <div className="card p-4 mb-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Heart size={16} style={{ color: 'var(--ink-muted)' }} />
+            <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Your pet
+            </div>
+          </div>
+          <div className="text-sm mb-2" style={{ color: 'var(--ink)' }}>Name</div>
+          <input
+            type="text"
+            value={petName}
+            onChange={e => onPetNameChange(e.target.value)}
+            placeholder="e.g. Biscuit"
+            maxLength={30}
+            aria-label="Pet name"
+            className="input-text w-full py-2.5 px-3 rounded-xl text-sm"
+          />
+          <div className="text-xs mt-2" style={{ color: 'var(--ink-muted)' }}>
+            Used to personalize the app. Leave blank and the app says "your pet" instead.
+          </div>
+        </div>
+
+        {/* Warm-up preferences. Same state as the panel on the session
+            start screen; both write through to the persisted settings. */}
+        <div className="card p-4 mb-4">
+          <div className="flex items-center gap-2 mb-1">
+            <SlidersHorizontal size={16} style={{ color: 'var(--ink-muted)' }} />
+            <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+              Warm-ups
+            </div>
+          </div>
+          <div className="text-xs mb-2" style={{ color: 'var(--ink-muted)' }}>
+            Defaults for every session. Also editable from the session start screen.
+          </div>
+          <div className="flex items-center justify-between py-2.5" style={{ borderBottom: '1px solid var(--line)' }}>
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Max warm-up time</span>
+            <SecondsWheel
+              value={warmUpMaxSeconds} onChange={onWarmUpMaxChange}
+              min={30} max={WARMUP_MAX_TIME_CAP} step={30} allowAuto
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              ariaLabel="Max warm-up time"
+            />
+          </div>
+          <div className="flex items-center justify-between py-2.5" style={{ borderBottom: '1px solid var(--line)' }}>
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Settle between warm-ups</span>
+            <SecondsWheel
+              value={settleSeconds} onChange={onSettleChange}
+              min={SETTLE_MIN} max={SETTLE_MAX} step={30}
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              ariaLabel="Settle time between warm-ups"
+            />
+          </div>
+          <div className="flex items-center justify-between pt-2.5">
+            <span className="text-sm" style={{ color: 'var(--ink)' }}>Number of warm-ups</span>
+            <select
+              value={warmUpCountPref == null ? 'auto' : String(warmUpCountPref)}
+              onChange={e => onWarmUpCountPrefChange(e.target.value === 'auto' ? null : parseInt(e.target.value, 10))}
+              className="input-text tabular text-sm py-1 pl-2 pr-1 rounded-md"
+              aria-label="Number of warm-ups"
+            >
+              <option value="auto">Auto</option>
+              {Array.from({ length: WARMUP_MAX - WARMUP_MIN + 1 }, (_, i) => WARMUP_MIN + i).map(n => (
+                <option key={n} value={String(n)}>{n}</option>
+              ))}
+            </select>
+          </div>
+        </div>
 
         {/* Notifications + Audio (merged). Gated on the feature flag — the
             entire card is hidden until the notification experience is
@@ -3392,7 +3883,12 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
   const initialFromHistory = () =>
     [...history]
       .sort((a, b) => a.number - b.number)
-      .map(s => ({ rehearsalSeconds: s.rehearsalSeconds, rating: s.rating ?? null }));
+      .map(s => ({
+        rehearsalSeconds: s.rehearsalSeconds,
+        rating: s.rating ?? null,
+        ...(s.interpretedAs ? { interpretedAs: s.interpretedAs } : {}),
+        ...(s.recoveryPace ? { recoveryPace: s.recoveryPace } : {}),
+      }));
 
   const [scratch, setScratch] = useState(initialFromHistory);
 
@@ -3404,6 +3900,7 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
     rehearsalSeconds: s.rehearsalSeconds,
     rating: s.rating,
     ...(s.interpretedAs ? { interpretedAs: s.interpretedAs } : {}),
+    ...(s.recoveryPace ? { recoveryPace: s.recoveryPace } : {}),
   }));
 
   const peak = scratch.length > 0 ? demonstratedPeak(fullScratch) : 0;
@@ -3437,7 +3934,7 @@ function AlgorithmInspector({ history, growthIntensity, goalSeconds, onBack }) {
     : k === 'repeat' ? 'var(--amber)'
     : k === 'verify-peak' ? 'var(--clay)'
     : k === 'inactivity' ? 'var(--brick)'
-    : k === 'inactivity-bridge' ? 'var(--amber)'
+    : k === 'recovery' ? 'var(--amber)'
     : 'var(--ink-muted)';
   const kindText = (k) => KIND_LABEL[k] || k;
 
@@ -3733,7 +4230,7 @@ function TestProfilesView({ onLoadProfile, chartAnimSpeed, onChartAnimSpeedChang
               Algorithm inspector
             </div>
             <div className="text-xs mt-0.5 leading-snug" style={{ color: 'var(--ink-muted)' }}>
-              See your best, next session, and the next 10 projected — edit a scratch history to test scenarios.
+              See your best, next session, and the next 10 projected. Edit a scratch history to test scenarios.
             </div>
           </div>
           <ChevronRight size={16} style={{ color: 'var(--ink-muted)', flexShrink: 0, marginLeft: 12 }} />
@@ -3763,19 +4260,19 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
       key: 'welcome',
       title: 'A calm goodbye, one rehearsal at a time.',
       body:
-        "This app helps you guide your dog through separation anxiety with short, low-stress practice departures. You'll work in small steps, watch the wins add up, and end up with a dog who's okay being home alone.",
+        "This app helps you guide your pet through separation anxiety with short, low-stress practice departures. You'll work in small steps, watch the wins add up, and end up with a pet who's okay being home alone.",
     },
     {
       key: 'flow',
       title: 'Step out, come back, breathe, repeat.',
       body:
-        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your dog. After the warm-ups comes one longer rehearsal — same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
+        "A session is a short series of mini-departures. For each warm-up you actually step out the door for a few seconds, then come back and spend about a minute hanging out calmly with your pet. After the warm-ups comes one longer rehearsal: same idea, just a bigger goodbye. The app paces it; you focus on staying neutral.",
     },
     {
       key: 'rating',
       title: 'Be honest. The rating shapes what comes next.',
       body:
-        "After each rehearsal, pick a rating based on how much your dog barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much — ease back, no guilt.",
+        "After each rehearsal, pick a rating based on how much your pet barked. Great or Good means you're ready to push a little further next time. Fair or Bad means today was too much. Ease back, no guilt.",
       ratings: true,
     },
     {
@@ -3784,8 +4281,8 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
         ? 'Where you are, and where you want to go.'
         : 'Pick a duration to build toward.',
       body: showInitialBest
-        ? "Two numbers shape your sessions: how long your dog can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime — tap the i in the top corner of the home screen to revisit this guide."
-        : "Your goal is how long you ultimately want your dog to be okay alone — an hour is a good starting target. You can change this any time from the History screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
+        ? "Two numbers shape your sessions: how long your pet can already stay home calmly today, and how long you ultimately want them to be okay alone. An hour is a good starting goal. You can change either anytime by tapping the i in the top corner of the home screen to revisit this guide."
+        : "Your goal is how long you ultimately want your pet to be okay alone. An hour is a good starting target. You can change this any time from the Performance screen. Tap the i in the top corner of the home screen anytime to revisit this guide.",
     },
   ];
 
@@ -3828,8 +4325,8 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
           </button>
         }
       />
-      <div className="flex-1 min-h-0 px-6 overflow-y-auto scrollbar-thin">
-        <div className="card p-6 fade-up" key={screen.key}>
+      <div className="flex-1 min-h-0 flex flex-col fade-up" key={screen.key}>
+        <div className="px-6 pt-2">
           <div className="serif text-3xl mb-4 leading-tight" style={{ fontWeight: 500 }}>
             {screen.title}
           </div>
@@ -3850,70 +4347,6 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
               ))}
             </div>
           )}
-          {screen.key === 'welcome' && (
-            <div className="mt-6">
-              <div className="flex items-center gap-3">
-                <div className="serif tabular text-sm" style={{ color: 'var(--ink-muted)' }}>15s</div>
-                <div className="flex-1">
-                  <svg viewBox="0 0 160 50" className="w-full block" style={{ height: 50 }} preserveAspectRatio="none">
-                    <path
-                      d="M 3 42 C 60 42, 100 8, 157 8"
-                      fill="none"
-                      stroke="var(--clay)"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </svg>
-                </div>
-                <div className="serif tabular text-sm" style={{ color: 'var(--ink-muted)' }}>1h</div>
-              </div>
-              <div className="serif italic text-sm mt-2" style={{ color: 'var(--ink-soft)' }}>
-                From a few seconds to a full hour.
-              </div>
-            </div>
-          )}
-          {screen.key === 'flow' && (
-            <div className="mt-6">
-              <div className="flex items-center gap-1">
-                {[
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'in', width: 36 },
-                  { type: 'out', width: 28 },
-                  { type: 'out', width: 80 },
-                ].map((b, i) => (
-                  <div key={i} style={{
-                    height: 28,
-                    width: b.width,
-                    background: b.type === 'out' ? 'var(--clay)' : 'var(--bg-warm)',
-                    borderLeft: b.type === 'in' ? '3px solid var(--sage)' : undefined,
-                    borderRadius: 6,
-                  }} />
-                ))}
-              </div>
-              <div className="serif italic text-sm mt-3" style={{ color: 'var(--ink-soft)' }}>
-                A few short goodbyes, then one longer one.
-              </div>
-              <div className="mt-4 flex items-center gap-4 text-xs" style={{ color: 'var(--ink-soft)' }}>
-                <div className="flex items-center gap-1.5">
-                  <div className="flex items-center justify-center" style={{ width: 16, height: 16, background: 'var(--clay)', borderRadius: 4 }}>
-                    <DoorOpen size={10} style={{ color: 'var(--surface)' }} />
-                  </div>
-                  <span>Step out</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="flex items-center justify-center" style={{ width: 16, height: 16, background: 'var(--bg-warm)', borderLeft: '3px solid var(--sage)', borderRadius: 4 }}>
-                    <Heart size={9} style={{ color: 'var(--sage)' }} />
-                  </div>
-                  <span>Stay calm with your dog.</span>
-                </div>
-              </div>
-            </div>
-          )}
           {screen.key === 'goal' && (
             <div className="mt-6">
               {showInitialBest && (
@@ -3932,6 +4365,14 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
               />
             </div>
           )}
+        </div>
+        <div className="flex-1 min-h-0 px-6 py-3" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <img
+            src={`${import.meta.env.BASE_URL}onboarding-${step + 1}.svg`}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+            draggable={false}
+          />
         </div>
       </div>
       <div className="px-6 pt-4">
@@ -3967,6 +4408,12 @@ export default function App() {
   const notificationsEnabled = NOTIFICATIONS_FEATURE_ENABLED && notificationsEnabledRaw;
   const [volume, setVolume] = useState(80);
   const [growthIntensity, setGrowthIntensity] = useState('typical');
+  // Warm-up generation preferences. null = auto (size-aware pools / random
+  // 5–7 count). Set from the preferences panel on the Setup screen.
+  const [warmUpMaxSeconds, setWarmUpMaxSeconds] = useState(null);
+  const [warmUpCountPref, setWarmUpCountPref] = useState(null);
+  const [settleSeconds, setSettleSeconds] = useState(DEFAULT_SETTLE_SECONDS);
+  const [petName, setPetName] = useState('');
   // 'system' = follow OS preference (default); 'light'/'dark' = forced.
   const [themeMode, setThemeMode] = useState('system');
   // Default to 'fast' so the reveal feels snappy on the home tile; users
@@ -3979,10 +4426,6 @@ export default function App() {
   // user changes the goal and reaches the new one, since the stored
   // value won't match the new goalSeconds.
   const [goalReachedDismissedFor, setGoalReachedDismissedFor] = useState(null);
-  // Persisted as the session.number that was most recent when the user
-  // dismissed the inactivity tile. Logging any new session changes the
-  // most-recent number, so the tile re-arms automatically for a future gap.
-  const [inactivityDismissedFor, setInactivityDismissedFor] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -4065,6 +4508,21 @@ export default function App() {
       if (['off', 'slow', 'medium', 'fast'].includes(settings.chartAnimSpeed)) {
         setChartAnimSpeed(settings.chartAnimSpeed);
       }
+      if (typeof settings.warmUpMaxSeconds === 'number'
+          && settings.warmUpMaxSeconds >= 5 && settings.warmUpMaxSeconds <= WARMUP_MAX_TIME_CAP) {
+        setWarmUpMaxSeconds(settings.warmUpMaxSeconds);
+      }
+      if (typeof settings.warmUpCount === 'number'
+          && settings.warmUpCount >= WARMUP_MIN && settings.warmUpCount <= WARMUP_MAX) {
+        setWarmUpCountPref(settings.warmUpCount);
+      }
+      if (typeof settings.settleSeconds === 'number'
+          && settings.settleSeconds >= SETTLE_MIN && settings.settleSeconds <= SETTLE_MAX) {
+        setSettleSeconds(settings.settleSeconds);
+      }
+      if (typeof settings.petName === 'string') {
+        setPetName(settings.petName.slice(0, 30));
+      }
     }
 
     if (!storageGet('onboardingDismissed') && hist.length === 0) {
@@ -4073,9 +4531,6 @@ export default function App() {
 
     const dismissedFor = storageGet('goalReachedDismissedFor');
     if (typeof dismissedFor === 'number') setGoalReachedDismissedFor(dismissedFor);
-
-    const inactivityDismissed = storageGet('inactivityDismissedFor');
-    if (typeof inactivityDismissed === 'number') setInactivityDismissedFor(inactivityDismissed);
 
     setLoaded(true);
   }, []);
@@ -4113,8 +4568,12 @@ export default function App() {
       goalSeconds,
       themeMode,
       chartAnimSpeed,
+      warmUpMaxSeconds,
+      warmUpCount: warmUpCountPref,
+      settleSeconds,
+      petName,
     });
-  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, loaded]);
+  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, settleSeconds, petName, loaded]);
 
   // Apply themeMode to <html data-theme>. CSS does the rest:
   //   - 'system' → no attribute → :root + prefers-color-scheme media query
@@ -4181,7 +4640,14 @@ export default function App() {
     setView('home');
   };
 
-  const handleStartSetup = () => setView('setup');
+  // Welcome-back flow: after 7+ days away the Start CTA routes through an
+  // intermediary choice screen. Its outcome (ease vs pick-up + pace) lives
+  // here transiently so Setup can pre-fill, then clears on Begin/back.
+  const [pendingRecovery, setPendingRecovery] = useState(null);
+  const handleStartSetup = () => {
+    setPendingRecovery(null);
+    setView(autoSuggestion.kind === 'inactivity' ? 'welcome-back' : 'setup');
+  };
 
   const handleBeginSession = (draft) => {
     // If the user picked "recalibrate" on the verify-peak dialog, mark
@@ -4197,17 +4663,33 @@ export default function App() {
       setHistory(updatedHistory);
       storageSetWithBackup('history', updatedHistory);
     }
-    // If the suggestion was the inactivity ease-back and the user kept
-    // it strictly below peak, tag the resulting session so the next one
-    // gets the bridge step. Skipping the mark when they bumped to/past
-    // peak avoids a stalled bridge that would just suggest peak again.
+    // Recovery marking. Choosing ease-back on the welcome-back screen
+    // (strictly below peak — bumping the wheel to or past peak means no
+    // recovery is needed) anchors recovery mode. While recovery is active,
+    // every further session at or below peak is marked 'recovery' so the
+    // climb persists across repeats, step-backs, and the exact-peak
+    // attempt (<=, so a Bad rating at peak continues recovery instead of
+    // snapping back to max(last, peak) progression). Picking "pick up
+    // where you left off" marks nothing, which cancels any prior recovery
+    // by contiguity — deliberately: it asserts no capacity was lost.
     const sortedForPeak = [...history].sort((a, b) => a.number - b.number);
     const peakNow = demonstratedPeak(sortedForPeak);
-    const isInactivityRecovery =
-      draft.suggestionKind === 'inactivity' &&
-      peakNow > 0 &&
-      draft.rehearsalSeconds < peakNow;
-    const phases = buildPhases(draft.warmUps, draft.rehearsalSeconds);
+    const recoveryNow = activeRecovery(sortedForPeak);
+    let recoveryMark = null;
+    if (!draft.warmUpsOnly && peakNow > 0) {
+      if (draft.recoveryChoice === 'ease') {
+        if (draft.rehearsalSeconds < peakNow) {
+          recoveryMark = { interpretedAs: 'inactivity-recovery', recoveryPace: draft.recoveryPace || 'typical' };
+        }
+      } else if (draft.recoveryChoice === 'pickup') {
+        // Explicit no-mark: pick-up asserts no capacity was lost, which
+        // also cancels any prior recovery by contiguity.
+      } else if (recoveryNow && draft.rehearsalSeconds <= peakNow) {
+        recoveryMark = { interpretedAs: 'recovery', recoveryPace: draft.recoveryPace || recoveryNow.pace };
+      }
+    }
+    setPendingRecovery(null);
+    const phases = buildPhases(draft.warmUps, draft.warmUpsOnly ? null : draft.rehearsalSeconds, draft.settleSeconds);
     const session = {
       number: draft.number,
       warmUps: draft.warmUps,
@@ -4220,7 +4702,8 @@ export default function App() {
       pausedRemaining: null,
       completedPhases: [],
       createdAt: Date.now(),
-      ...(isInactivityRecovery ? { interpretedAs: 'inactivity-recovery' } : {}),
+      ...(recoveryMark || {}),
+      ...(draft.warmUpsOnly ? { warmUpsOnly: true } : {}),
     };
     setActiveSession(session);
     storageSet('active', session);
@@ -4248,6 +4731,14 @@ export default function App() {
   };
 
   const handleComplete = (skippedFinal = false) => {
+    // Warm-ups-only runs are a pre-departure routine, not training data:
+    // no summary, no history record — straight back home.
+    if (activeSession.warmUpsOnly) {
+      storageDelete('active');
+      setActiveSession(null);
+      setView('home');
+      return;
+    }
     if (!skippedFinal) {
       const phase = activeSession.phases[activeSession.currentPhaseIndex];
       const alreadyLogged = activeSession.completedPhases.some(
@@ -4276,6 +4767,7 @@ export default function App() {
       notes,
       rating,
       ...(activeSession.interpretedAs ? { interpretedAs: activeSession.interpretedAs } : {}),
+      ...(activeSession.recoveryPace ? { recoveryPace: activeSession.recoveryPace } : {}),
     };
     const newHistory = [...history, record];
     setHistory(newHistory);
@@ -4378,6 +4870,7 @@ export default function App() {
       notes: updated.notes,
       rating: updated.rating ?? null,
       ...(updated.interpretedAs ? { interpretedAs: updated.interpretedAs } : {}),
+      ...(updated.recoveryPace ? { recoveryPace: updated.recoveryPace } : {}),
     };
     let newHistory;
     if (editTarget.isNew) {
@@ -4418,24 +4911,6 @@ export default function App() {
     storageSet('goalReachedDismissedFor', goalSeconds);
   };
 
-  // Inactivity tile: visible when computeNextRehearsal returned the
-  // 'inactivity' kind and the user hasn't dismissed for the current
-  // most-recent session number. Logging a new session changes that
-  // number, so the dismissal expires automatically on the next gap.
-  const mostRecentSessionNumber = (history && history.length > 0)
-    ? Math.max(...history.map(s => s.number))
-    : null;
-  const showInactivityRec =
-    autoSuggestion.kind === 'inactivity' &&
-    mostRecentSessionNumber !== null &&
-    inactivityDismissedFor !== mostRecentSessionNumber;
-
-  const handleDismissInactivity = () => {
-    if (mostRecentSessionNumber === null) return;
-    setInactivityDismissedFor(mostRecentSessionNumber);
-    storageSet('inactivityDismissedFor', mostRecentSessionNumber);
-  };
-
   const handleUpdateGoalFromHome = () => {
     // Send the user to History where the goal editor lives.
     setView('history');
@@ -4450,7 +4925,7 @@ export default function App() {
           style={{ background: 'var(--clay)', color: 'var(--on-clay)' }}
         >
           <span className="flex-1 leading-snug">
-            Couldn't save to this device. Your last change may not persist — export your data from History to be safe.
+            Couldn't save to this device. Your last change may not persist. Export your data from Performance to be safe.
           </span>
           <button
             onClick={() => setStorageError(null)}
@@ -4484,6 +4959,7 @@ export default function App() {
             goalSeconds={goalSeconds}
             goalProgress={goalProgress}
             onStart={handleStartSetup}
+            onStartWarmUps={() => setView('setup-warmups')}
             onHistory={() => setView('history')}
             onShowOnboarding={showOnboarding}
             onSettings={() => setView('settings')}
@@ -4495,8 +4971,6 @@ export default function App() {
             showGoalReachedRec={showGoalReachedRec}
             onUpdateGoal={handleUpdateGoalFromHome}
             onDismissGoalReached={handleDismissGoalReached}
-            showInactivityRec={showInactivityRec}
-            onDismissInactivity={handleDismissInactivity}
             chartAnimSpeed={chartAnimSpeed}
           />
         ) : view === 'settings' ? (
@@ -4506,6 +4980,14 @@ export default function App() {
             growthIntensity={growthIntensity}
             themeMode={themeMode}
             notifPermission={notifPermission}
+            petName={petName}
+            onPetNameChange={setPetName}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
             onVolumeChange={setVolume}
             onNotificationsChange={handleNotificationsChange}
             onGrowthIntensityChange={setGrowthIntensity}
@@ -4530,11 +5012,62 @@ export default function App() {
             goalSeconds={goalSeconds}
             onBack={() => setView('settings-profiles')}
           />
+        ) : view === 'welcome-back' ? (
+          <WelcomeBack
+            suggestion={autoSuggestion}
+            history={history}
+            growthIntensity={growthIntensity}
+            onBack={() => setView('home')}
+            onNext={(choice, pace, seconds) => {
+              setPendingRecovery({ choice, pace, seconds });
+              setView('setup');
+            }}
+          />
         ) : view === 'setup' ? (
           <Setup
             nextNumber={nextNumber}
-            suggestion={autoSuggestion}
+            suggestion={
+              // After the welcome-back screen, Setup gets a suggestion that
+              // reflects the choice already made there.
+              pendingRecovery && autoSuggestion.kind === 'inactivity'
+                ? (pendingRecovery.choice === 'ease'
+                    ? { ...autoSuggestion, seconds: pendingRecovery.seconds ?? autoSuggestion.seconds, reason: 'Easing back in after time away.', alternative: undefined }
+                    : { seconds: autoSuggestion.alternative.seconds, reason: 'Pick up where you left off.', kind: 'repeat' })
+                : autoSuggestion
+            }
+            recoveryChoice={pendingRecovery?.choice ?? null}
+            initialRecoveryPace={pendingRecovery?.pace ?? null}
             shakeUpSuggestion={shakeUpSuggestion}
+            petName={petName}
+            growthIntensity={growthIntensity}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
+            onBack={() => {
+              if (pendingRecovery) {
+                setPendingRecovery(null);
+                setView('welcome-back');
+              } else {
+                setView('home');
+              }
+            }}
+            onStart={handleBeginSession}
+          />
+        ) : view === 'setup-warmups' ? (
+          <Setup
+            warmUpsOnly
+            nextNumber={nextNumber}
+            suggestion={autoSuggestion}
+            shakeUpSuggestion={null}
+            warmUpMaxSeconds={warmUpMaxSeconds}
+            warmUpCountPref={warmUpCountPref}
+            settleSeconds={settleSeconds}
+            onWarmUpMaxChange={setWarmUpMaxSeconds}
+            onWarmUpCountPrefChange={setWarmUpCountPref}
+            onSettleChange={setSettleSeconds}
             onBack={() => setView('home')}
             onStart={handleBeginSession}
           />
@@ -4567,6 +5100,7 @@ export default function App() {
             growthIntensity={growthIntensity}
             onChangeGoal={handleChangeGoal}
             askConfirm={askConfirm}
+            petName={petName}
             onBack={() => setView('home')}
             onEdit={handleEditFromHistory}
             onAdd={handleAddSessionFromHistory}

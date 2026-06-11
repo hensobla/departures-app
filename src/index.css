@@ -133,6 +133,27 @@ html { color-scheme: light dark; }
 .pill { background: var(--surface); border: 1px solid var(--line); color: var(--ink); border-radius: 999px; font-family: 'IBM Plex Mono', monospace; font-weight: 500; transition: all 0.15s; }
 .pill:hover { border-color: var(--clay); }
 
+/* Branded duration entry: a <select> styled as a plain numeral so tapping
+   it opens the system picker (wheel on iOS) instead of the keyboard. */
+.wheel-select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: none;
+  text-align: center;
+  text-align-last: center;
+}
+/* Invisible <select> stretched over a styled value (e.g. a warm-up pill)
+   so the display stays fully branded but taps open the system picker. */
+.wheel-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--line); transition: all 0.2s; }
 .dot-current { background: var(--clay); width: 22px; }
 .dot-done { background: var(--sage); }
