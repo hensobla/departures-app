@@ -4325,8 +4325,8 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
           </button>
         }
       />
-      <div className="flex-1 min-h-0 px-6 overflow-y-auto scrollbar-thin">
-        <div className="fade-up pt-2" key={screen.key}>
+      <div className="flex-1 min-h-0 flex flex-col fade-up" key={screen.key}>
+        <div className="px-6 pt-2">
           <div className="serif text-3xl mb-4 leading-tight" style={{ fontWeight: 500 }}>
             {screen.title}
           </div>
@@ -4365,14 +4365,14 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
               />
             </div>
           )}
-          <div className="py-8">
-            <img
-              src={`${import.meta.env.BASE_URL}onboarding-${step + 1}.svg`}
-              alt=""
-              style={{ width: '100%', height: 'auto', display: 'block' }}
-              draggable={false}
-            />
-          </div>
+        </div>
+        <div className="flex-1 min-h-0 px-6 py-3" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <img
+            src={`${import.meta.env.BASE_URL}onboarding-${step + 1}.svg`}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+            draggable={false}
+          />
         </div>
       </div>
       <div className="px-6 pt-4">
