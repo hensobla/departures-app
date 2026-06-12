@@ -1242,7 +1242,9 @@ function CheckDot({ done, size = 16 }) {
   );
 }
 
-function LastSevenDaysStrip({ history, onOpenCalendar }) {
+// Pure visual: 7-day labeled-dots row. Wrapping (tap target, label,
+// surrounding chrome) is the caller's responsibility.
+function LastSevenDaysStrip({ history, dotSize = 22 }) {
   const sessionDays = buildSessionDaySet(history);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -1257,41 +1259,22 @@ function LastSevenDaysStrip({ history, onOpenCalendar }) {
   }
 
   return (
-    <button
-      type="button"
-      onClick={onOpenCalendar}
-      className="card p-3 mb-4 w-full text-left transition-colors hover:border-[color:var(--ink-muted)]"
-      aria-label="Open full calendar"
-    >
-      <div className="flex items-center justify-between mb-2 px-1">
-        <div className="text-xs tracking-widest uppercase flex items-center gap-1.5" style={{ color: 'var(--ink-muted)' }}>
-          <CalendarIcon size={11} />
-          <span>Last 7 days</span>
-        </div>
-        {/* Visually a pill to match the Trajectory tile's View-history button.
-            Rendered as a span (not a nested button) so the whole tile keeps a
-            single click target. */}
-        <span className="btn-secondary text-xs px-2.5 py-1 rounded-full" aria-hidden="true">
-          View calendar →
-        </span>
-      </div>
-      <div className="grid grid-cols-7 gap-1">
-        {days.map((d) => {
-          const iso = ymdLocal(d);
-          const completed = sessionDays.has(iso);
-          const isToday = iso === todayIso;
-          const labelColor = isToday ? 'var(--clay)' : 'var(--ink-muted)';
-          return (
-            <div key={iso} className="flex flex-col items-center gap-1.5 py-1">
-              <div className="text-xs" style={{ color: labelColor, fontWeight: isToday ? 500 : 400 }}>
-                {DAY_ABBREVS_3[d.getDay()]}
-              </div>
-              <CheckDot done={completed} size={20} />
+    <div className="grid grid-cols-7 gap-1">
+      {days.map((d) => {
+        const iso = ymdLocal(d);
+        const completed = sessionDays.has(iso);
+        const isToday = iso === todayIso;
+        const labelColor = isToday ? 'var(--clay)' : 'var(--ink-muted)';
+        return (
+          <div key={iso} className="flex flex-col items-center gap-2 py-1">
+            <div className="text-xs" style={{ color: labelColor, fontWeight: isToday ? 500 : 400 }}>
+              {DAY_ABBREVS_3[d.getDay()]}
             </div>
-          );
-        })}
-      </div>
-    </button>
+            <CheckDot done={completed} size={dotSize} />
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1481,15 +1464,195 @@ const CHART_ANIM_OPTIONS = [
   { id: 'fast',   label: 'Fast' },
 ];
 
+// A long, meandering "hand-drawn" trail that fills most of the Home screen.
+// Every past session is a colored pebble along the trail; the latest session
+// is the focal point (clay with a soft halo); projected sessions are hollow
+// pebbles beyond it; the goal pebble waits at the very end. The solid clay
+// stroke fills from the start up to "now"; the rest of the trail is dashed
+// and faint — the road still to come.
+function JourneyTrail({ history, projectionRows }) {
+  const pathRef = useRef(null);
+  const [layout, setLayout] = useState({ points: [], completedLen: 0, totalLen: 0 });
+
+  const sorted = [...(history || [])].sort((a, b) => a.number - b.number);
+  const pastCount = sorted.length;
+  const projCount = projectionRows.length;
+  // +1 reserves the very end of the trail for the goal pebble.
+  const dotsAlongPath = pastCount + projCount + 1;
+
+  // Tuned-by-eye control points. The curve climbs from bottom-left to
+  // top-right, switching direction three times so a long history has
+  // breathing room between dots.
+  const pathD = 'M 28 388 C 220 408 296 322 180 268 C 68 218 40 168 232 122 C 304 102 32 68 196 36 L 290 18';
+
+  useLayoutEffect(() => {
+    if (!pathRef.current || dotsAlongPath < 1) return;
+    const len = pathRef.current.getTotalLength();
+    const pts = [];
+    for (let i = 0; i < dotsAlongPath; i++) {
+      const t = dotsAlongPath === 1 ? 0.5 : i / (dotsAlongPath - 1);
+      const p = pathRef.current.getPointAtLength(t * len);
+      pts.push({ x: p.x, y: p.y });
+    }
+    const completedT = pastCount > 0 ? (pastCount - 1) / (dotsAlongPath - 1) : 0;
+    setLayout({ points: pts, completedLen: completedT * len, totalLen: len });
+  }, [dotsAlongPath, pastCount]);
+
+  // Pebble sizes scale down when there's a long history so the trail
+  // doesn't visually crowd. Latest pebble stays large — it's the focus.
+  const baseDotR = pastCount > 40 ? 2.25 : pastCount > 20 ? 3 : 4;
+  const projR    = pastCount > 40 ? 2    : 2.5;
+  const latestR  = 6;
+  const haloR    = 14;
+
+  return (
+    <svg
+      viewBox="0 0 320 410"
+      className="w-full"
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label="Your training journey"
+    >
+      {/* Background trail: the whole path, dashed and faint. */}
+      <path
+        ref={pathRef}
+        d={pathD}
+        fill="none"
+        stroke="var(--clay)"
+        strokeOpacity="0.22"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeDasharray="3 6"
+      />
+      {/* Foreground: solid clay only up to where the user is now. */}
+      {layout.totalLen > 0 && layout.completedLen > 0 && (
+        <path
+          d={pathD}
+          fill="none"
+          stroke="var(--clay)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={`${layout.completedLen} ${layout.totalLen}`}
+        />
+      )}
+
+      {/* Pebbles. Past → rating color, latest → haloed clay, projected →
+          hollow ring, goal → larger hollow ring with a faint inner dot. */}
+      {layout.points.map((p, i) => {
+        const isGoal      = i === dotsAlongPath - 1;
+        const isLatest    = i === pastCount - 1 && pastCount > 0;
+        const isProjected = i >= pastCount && !isGoal;
+
+        if (isGoal) {
+          return (
+            <g key={`g-${i}`}>
+              <circle cx={p.x} cy={p.y} r={8} fill="var(--bg)" stroke="var(--clay)" strokeWidth="1.75" />
+              <circle cx={p.x} cy={p.y} r={2.5} fill="var(--clay)" opacity="0.55" />
+            </g>
+          );
+        }
+        if (isLatest) {
+          return (
+            <g key={`g-${i}`}>
+              <circle cx={p.x} cy={p.y} r={haloR} fill="var(--clay)" opacity="0.16" />
+              <circle cx={p.x} cy={p.y} r={latestR} fill="var(--clay)" />
+            </g>
+          );
+        }
+        if (isProjected) {
+          return (
+            <circle
+              key={`p-${i}`}
+              cx={p.x} cy={p.y} r={projR}
+              fill="var(--bg)" stroke="var(--clay)" strokeOpacity="0.42" strokeWidth="1"
+            />
+          );
+        }
+        // Past
+        const session = sorted[i];
+        const color = ratingColor(session?.rating) || 'var(--clay)';
+        return <circle key={`s-${i}`} cx={p.x} cy={p.y} r={baseDotR} fill={color} />;
+      })}
+    </svg>
+  );
+}
+
+// Horizontal Start → Now → Goal path. Kept around for the dev toggle in
+// case we want to A/B against the meandering trail.
+function JourneyPath({ startSeconds, nowSeconds, goalSeconds }) {
+  const W = 320, H = 70;
+  const padX = 24;
+  const lineY = 38;
+  const usableW = W - padX * 2;
+
+  const span = Math.max(1, goalSeconds - startSeconds);
+  const rawPct = (nowSeconds - startSeconds) / span;
+  const nowPct = Math.min(1, Math.max(0, rawPct));
+  const nowX = padX + nowPct * usableW;
+
+  return (
+    <div className="w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Journey from start to goal">
+        {/* Whole track */}
+        <line x1={padX} y1={lineY} x2={W - padX} y2={lineY} stroke="var(--line)" strokeWidth="1.5" strokeLinecap="round" />
+        {/* Filled portion: where you are vs where you started */}
+        <line x1={padX} y1={lineY} x2={nowX} y2={lineY} stroke="var(--clay)" strokeWidth="1.5" strokeLinecap="round" />
+        {/* Start pebble */}
+        <circle cx={padX} cy={lineY} r="3.5" fill="var(--clay-deep)" />
+        {/* Now pebble — focal point */}
+        <circle cx={nowX} cy={lineY} r="11" fill="var(--clay)" opacity="0.18" />
+        <circle cx={nowX} cy={lineY} r="6" fill="var(--clay)" />
+        {/* Goal pebble — hollow, awaiting */}
+        <circle cx={W - padX} cy={lineY} r="5" fill="var(--bg)" stroke="var(--clay)" strokeWidth="1.5" />
+      </svg>
+      <div className="grid grid-cols-3 mt-2 px-1">
+        <div className="text-left">
+          <div className="text-[10px] tracking-[0.18em] uppercase" style={{ color: 'var(--ink-muted)' }}>Start</div>
+          <div className="serif tabular text-sm mt-0.5" style={{ color: 'var(--ink-soft)' }}>{formatTimeLong(startSeconds)}</div>
+        </div>
+        <div className="text-center">
+          <div className="text-[10px] tracking-[0.18em] uppercase" style={{ color: 'var(--clay)', fontWeight: 500 }}>Now</div>
+          <div className="serif tabular text-sm mt-0.5" style={{ color: 'var(--clay)', fontWeight: 500 }}>{formatTimeLong(nowSeconds)}</div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] tracking-[0.18em] uppercase" style={{ color: 'var(--ink-muted)' }}>Goal</div>
+          <div className="serif tabular text-sm mt-0.5" style={{ color: 'var(--ink-soft)' }}>{formatTimeLong(goalSeconds)}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSeconds, goalProgress,
                 onStart, onStartWarmUps, onHistory, onShowOnboarding, onSettings, onCalendar, growthIntensity = 'typical',
                 resumable, onResume, onDiscardActive,
                 showGoalReachedRec, onUpdateGoal, onDismissGoalReached,
-                chartAnimSpeed = 'fast' }) {
+                chartAnimSpeed = 'fast',
+                homeVariant = 'default',
+                petName = '' }) {
   const hasHistory = history && history.length > 0;
-  const projection = hasHistory ? simulateProjection(history, goalSeconds, 5, { growthIntensity }) : [];
+  const projection = hasHistory && (homeVariant === 'default' || homeVariant === 'journey')
+    ? simulateProjection(history, goalSeconds, homeVariant === 'journey' ? 6 : 5, { growthIntensity })
+    : [];
   const kindMeta = HOME_KIND_META[suggestion?.kind] || HOME_KIND_META['step-up'];
   const KindIcon = kindMeta.Icon;
+
+  // Shared progression numbers (Journey + Pet variants both lean on these).
+  const sortedAsc = hasHistory ? [...history].sort((a, b) => a.number - b.number) : [];
+  const firstSession = sortedAsc[0];
+  const startSeconds = firstSession?.rehearsalSeconds ?? 0;
+  const peakSeconds = hasHistory ? peakAcceptableSeconds(sortedAsc) : 0;
+  // Day count = days since first session + 1, so the first day reads "Day 1".
+  const dayCount = firstSession
+    ? Math.max(
+        1,
+        Math.floor(
+          (new Date(`${ymdLocal(new Date())}T00:00:00`).getTime()
+            - new Date(`${firstSession.date}T00:00:00`).getTime()) / 86400000
+        ) + 1
+      )
+    : 1;
+  const petLabel = (petName?.trim() || 'Your dog');
 
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
@@ -1508,28 +1671,91 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
       />
       <div className="flex-1 min-h-0 flex flex-col px-6 pt-4 overflow-y-auto scrollbar-thin">
 
-        {/* Hero: session label · big time · kind subcaption */}
-        <div className="mb-5">
-          <div className="text-xs tracking-widest uppercase mb-1" style={{ color: 'var(--ink-muted)' }}>
-            Next rehearsal · Session {nextNumber}
-          </div>
-          <div
-            className="serif text-7xl leading-none tabular"
-            style={{ fontWeight: 500, color: 'var(--clay)' }}
-          >
-            {formatTimeLong(nextRehearsalSeconds)}
-          </div>
-          <div className="mt-2 flex items-start gap-1.5 text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
-            <KindIcon size={12} style={{ color: kindMeta.color, marginTop: 3, flexShrink: 0 }} />
-            <div>
-              <span className="uppercase tracking-wider whitespace-nowrap" style={{ color: kindMeta.color, fontWeight: 500 }}>
-                {kindMeta.label}
-              </span>
-              <span style={{ color: 'var(--ink-muted)' }}>{' · '}</span>
-              <span className="serif italic">{suggestion?.reason}</span>
+        {/* ============================== PET (D) ============================== */}
+        {homeVariant === 'pet' ? (
+          <>
+            <div className="text-center mb-8">
+              <div className="serif italic text-5xl leading-none" style={{ color: 'var(--ink)', fontWeight: 500 }}>
+                {petLabel}
+              </div>
+              {hasHistory ? (
+                <div className="mt-3 text-[10px] tracking-[0.22em] uppercase" style={{ color: 'var(--ink-muted)' }}>
+                  Day {dayCount}
+                  <span className="mx-2" style={{ opacity: 0.5 }}>·</span>
+                  Best {formatTimeLong(peakSeconds)}
+                </div>
+              ) : (
+                <div className="mt-3 text-[10px] tracking-[0.22em] uppercase" style={{ color: 'var(--ink-muted)' }}>
+                  Just getting started
+                </div>
+              )}
+            </div>
+
+            <div className="text-center mb-8">
+              <div
+                className="serif text-7xl leading-none tabular"
+                style={{ fontWeight: 500, color: 'var(--clay)' }}
+              >
+                {formatTimeLong(nextRehearsalSeconds)}
+              </div>
+              <div className="mt-3 text-[10px] tracking-[0.22em] uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Next rehearsal · Session {nextNumber}
+              </div>
+              {suggestion?.reason && (
+                <div className="mt-3 serif italic text-sm" style={{ color: 'var(--ink-soft)' }}>
+                  {suggestion.reason}
+                </div>
+              )}
+            </div>
+          </>
+        ) : homeVariant === 'default' ? (
+          /* Default: original hero — eyebrow, big time, kind icon + colored
+             label + italic reason. Matches what main has shipped. */
+          <div className="mb-5">
+            <div className="text-xs tracking-widest uppercase mb-1" style={{ color: 'var(--ink-muted)' }}>
+              Next rehearsal · Session {nextNumber}
+            </div>
+            <div
+              className="serif text-7xl leading-none tabular"
+              style={{ fontWeight: 500, color: 'var(--clay)' }}
+            >
+              {formatTimeLong(nextRehearsalSeconds)}
+            </div>
+            <div className="mt-2 flex items-start gap-1.5 text-xs leading-snug" style={{ color: 'var(--ink-soft)' }}>
+              <KindIcon size={12} style={{ color: kindMeta.color, marginTop: 3, flexShrink: 0 }} />
+              <div>
+                <span className="uppercase tracking-wider whitespace-nowrap" style={{ color: kindMeta.color, fontWeight: 500 }}>
+                  {kindMeta.label}
+                </span>
+                <span style={{ color: 'var(--ink-muted)' }}>{' · '}</span>
+                <span className="serif italic">{suggestion?.reason}</span>
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          /* Journey: cleaner eyebrow row above the giant time. */
+          <div className="mb-7">
+            <div className="flex items-baseline justify-between mb-3">
+              <div className="text-[10px] tracking-[0.18em] uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Next rehearsal
+              </div>
+              <div className="text-[10px] tracking-[0.18em] uppercase tabular" style={{ color: 'var(--ink-muted)' }}>
+                Session {nextNumber}
+              </div>
+            </div>
+            <div
+              className="serif text-7xl leading-none tabular"
+              style={{ fontWeight: 500, color: 'var(--clay)' }}
+            >
+              {formatTimeLong(nextRehearsalSeconds)}
+            </div>
+            {suggestion?.reason && (
+              <div className="mt-3 serif italic text-sm" style={{ color: 'var(--ink-soft)' }}>
+                {suggestion.reason}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Goal-reached recommendation. Shows when the user has hit their
             current goal (peak acceptable session ≥ goalSeconds) and they
@@ -1573,35 +1799,53 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
           </div>
         )}
 
-        {/* Trajectory card: chart + goal + estimate, anchored together. The
-            chart area is reserved for the future scrub gesture, so the
-            "View history" affordance is a discrete pill button in the
-            top-right rather than a whole-card click. */}
-        {hasHistory ? (
-          <div className="card p-4 mb-4">
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Sessions
+        {/* ============================== DEFAULT (production look) ========== */}
+        {homeVariant === 'default' && (
+          hasHistory ? (
+            <div className="card p-4 mb-4">
+              <div className="flex items-center justify-between mb-2">
+                <div className="text-xs tracking-widest uppercase" style={{ color: 'var(--ink-muted)' }}>
+                  Sessions
+                </div>
+                <button
+                  type="button"
+                  onClick={onHistory}
+                  aria-label="View performance"
+                  className="btn-secondary text-xs px-2.5 py-1 rounded-full"
+                >
+                  View performance →
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={onHistory}
-                aria-label="View performance"
-                className="btn-secondary text-xs px-2.5 py-1 rounded-full"
-              >
-                View performance →
-              </button>
+              <ProgressionChart
+                history={history}
+                goalSeconds={goalSeconds}
+                projection={projection}
+                compact
+                height={110}
+                historyTake={3}
+                animationSpeed={chartAnimSpeed}
+              />
+              <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--line)' }}>
+                <div className="flex items-center gap-1.5 text-xs mb-2" style={{ color: 'var(--ink-muted)' }}>
+                  <Target size={11} />
+                  <span className="tracking-widest uppercase">Goal {formatTimeLong(goalSeconds)}</span>
+                </div>
+                <div className="flex items-center gap-2 mb-2">
+                  <div className="progress-track flex-1">
+                    <div className="progress-fill" style={{ width: `${goalProgress.percent}%` }} />
+                  </div>
+                  <div className="serif tabular text-xs" style={{ color: 'var(--ink-soft)', minWidth: 32, textAlign: 'right' }}>
+                    {goalProgress.percent}%
+                  </div>
+                </div>
+                <div className="serif italic text-sm" style={{ color: 'var(--ink-soft)' }}>
+                  {estimateText(goalProgress)}
+                </div>
+              </div>
             </div>
-            <ProgressionChart
-              history={history}
-              goalSeconds={goalSeconds}
-              projection={projection}
-              compact
-              height={110}
-              historyTake={3}
-              animationSpeed={chartAnimSpeed}
-            />
-            <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--line)' }}>
+          ) : (
+            /* No history yet: goal card stands alone */
+            <div className="card p-4 mb-4">
               <div className="flex items-center gap-1.5 text-xs mb-2" style={{ color: 'var(--ink-muted)' }}>
                 <Target size={11} />
                 <span className="tracking-widest uppercase">Goal {formatTimeLong(goalSeconds)}</span>
@@ -1618,29 +1862,87 @@ function Home({ nextRehearsalSeconds, nextNumber, suggestion, history, goalSecon
                 {estimateText(goalProgress)}
               </div>
             </div>
-          </div>
-        ) : (
-          /* No history yet: goal card stands alone */
-          <div className="card p-4 mb-4">
-            <div className="flex items-center gap-1.5 text-xs mb-2" style={{ color: 'var(--ink-muted)' }}>
-              <Target size={11} />
-              <span className="tracking-widest uppercase">Goal {formatTimeLong(goalSeconds)}</span>
-            </div>
-            <div className="flex items-center gap-2 mb-2">
-              <div className="progress-track flex-1">
-                <div className="progress-fill" style={{ width: `${goalProgress.percent}%` }} />
-              </div>
-              <div className="serif tabular text-xs" style={{ color: 'var(--ink-soft)', minWidth: 32, textAlign: 'right' }}>
-                {goalProgress.percent}%
-              </div>
-            </div>
-            <div className="serif italic text-sm" style={{ color: 'var(--ink-soft)' }}>
-              {estimateText(goalProgress)}
-            </div>
-          </div>
+          )
         )}
 
-        <LastSevenDaysStrip history={history} onOpenCalendar={onCalendar} />
+        {/* ============================== JOURNEY (C) ========================== */}
+        {homeVariant === 'journey' && (
+          hasHistory ? (
+            <button
+              type="button"
+              onClick={onHistory}
+              aria-label="View performance"
+              className="w-full text-left mb-4 -mx-2"
+            >
+              <JourneyTrail history={history} projectionRows={projection} />
+              <div className="serif italic text-sm mt-3 px-3" style={{ color: 'var(--ink-soft)' }}>
+                {estimateText(goalProgress)}
+              </div>
+              <div className="mt-2 text-xs flex items-center gap-0.5 px-3" style={{ color: 'var(--clay)', fontWeight: 500 }}>
+                View progress <ChevronRight size={13} />
+              </div>
+            </button>
+          ) : (
+            <div className="mb-7">
+              <div className="text-[10px] tracking-[0.18em] uppercase mb-3" style={{ color: 'var(--ink-muted)' }}>
+                Goal {formatTimeLong(goalSeconds)}
+              </div>
+              <div className="progress-track mb-3">
+                <div className="progress-fill" style={{ width: `${goalProgress.percent}%` }} />
+              </div>
+              <div className="serif italic text-sm" style={{ color: 'var(--ink-soft)' }}>
+                {estimateText(goalProgress)}
+              </div>
+            </div>
+          )
+        )}
+
+        {/* 7-day strip wrapping varies by variant.
+            Default: full card with eyebrow + Calendar pill (matches main).
+            Journey/Pet: bare dots, whole row tappable. */}
+        {homeVariant === 'default' ? (
+          <button
+            type="button"
+            onClick={onCalendar}
+            className="card p-3 mb-4 w-full text-left transition-colors hover:border-[color:var(--ink-muted)]"
+            aria-label="Open full calendar"
+          >
+            <div className="flex items-center justify-between mb-2 px-1">
+              <div className="text-xs tracking-widest uppercase flex items-center gap-1.5" style={{ color: 'var(--ink-muted)' }}>
+                <CalendarIcon size={11} />
+                <span>Last 7 days</span>
+              </div>
+              <span className="btn-secondary text-xs px-2.5 py-1 rounded-full" aria-hidden="true">
+                View calendar →
+              </span>
+            </div>
+            <LastSevenDaysStrip history={history} dotSize={20} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onCalendar}
+            className="w-full mb-2"
+            aria-label="Open full calendar"
+          >
+            <LastSevenDaysStrip history={history} />
+          </button>
+        )}
+
+        {/* Pet variant: small "View progress" link tucked below the strip
+            since the chart isn't surfaced on the page. */}
+        {homeVariant === 'pet' && hasHistory && (
+          <div className="text-center mt-3">
+            <button
+              type="button"
+              onClick={onHistory}
+              className="text-xs inline-flex items-center gap-0.5"
+              style={{ color: 'var(--clay)', fontWeight: 500 }}
+            >
+              View progress <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
 
         {resumable && (
           <div className="card p-4 mb-4" style={{ borderColor: 'var(--amber)', background: 'var(--bg-amber-tint)' }}>
@@ -3329,7 +3631,7 @@ function ProgressionChart({
             data={chartData}
             margin={compact ? { top: 10, right: 10, left: 10, bottom: 4 } : { top: 8, right: 12, left: -24, bottom: 0 }}
           >
-            <CartesianGrid stroke="var(--line)" strokeDasharray="2 4" vertical={false} />
+            {!compact && <CartesianGrid stroke="var(--line)" strokeDasharray="2 4" vertical={false} />}
             <XAxis
               dataKey="session"
               hide={compact}
@@ -3360,8 +3662,9 @@ function ProgressionChart({
             <ReferenceLine
               y={goalMinutes}
               stroke="var(--sage)"
+              strokeOpacity={compact ? 0.45 : 1}
               strokeDasharray="4 4"
-              strokeWidth={1.5}
+              strokeWidth={compact ? 1 : 1.5}
               label={
                 compact
                   ? undefined
@@ -3378,6 +3681,7 @@ function ProgressionChart({
               <ReferenceLine
                 x={lastHistorySession}
                 stroke="var(--line)"
+                strokeOpacity={compact ? 0.55 : 1}
                 strokeWidth={1}
                 strokeDasharray="2 3"
               />
@@ -4140,7 +4444,15 @@ function ScratchRow({ index, row, onUpdate, onRemove }) {
   );
 }
 
-function TestProfilesView({ onLoadProfile, chartAnimSpeed, onChartAnimSpeedChange, onOpenInspector, onBack }) {
+const HOME_VARIANT_OPTIONS = [
+  { id: 'default', label: 'Default' },
+  { id: 'journey', label: 'Journey' },
+  { id: 'pet',     label: 'Pet' },
+];
+
+function TestProfilesView({ onLoadProfile, chartAnimSpeed, onChartAnimSpeedChange,
+                            homeVariant, onHomeVariantChange,
+                            onOpenInspector, onBack }) {
   return (
     <div className="fade-up flex flex-col flex-1 min-h-0">
       <TopBar
@@ -4187,6 +4499,37 @@ function TestProfilesView({ onLoadProfile, chartAnimSpeed, onChartAnimSpeedChang
               </div>
             </button>
           ))}
+        </div>
+
+        {/* Home aesthetic A/B — live toggle so we can compare layouts. */}
+        <div className="text-xs tracking-widest uppercase mb-2 px-1" style={{ color: 'var(--ink-muted)' }}>
+          Home variant
+        </div>
+        <div className="card p-3 mb-6">
+          <div className="flex items-center gap-1 p-1 rounded-full" style={{ background: 'var(--bg-warm)' }}>
+            {HOME_VARIANT_OPTIONS.map(opt => {
+              const active = homeVariant === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => onHomeVariantChange(opt.id)}
+                  className="flex-1 text-xs px-2 py-1.5 rounded-full transition-all whitespace-nowrap"
+                  style={{
+                    background: active ? 'var(--surface)' : 'transparent',
+                    color: active ? 'var(--ink)' : 'var(--ink-muted)',
+                    fontWeight: active ? 500 : 400,
+                    border: active ? '1px solid var(--line)' : '1px solid transparent',
+                  }}
+                  aria-pressed={active}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-xs mt-2 leading-snug" style={{ color: 'var(--ink-muted)' }}>
+            Default is the production look. Journey replaces the chart with a hand-drawn trail of every session. Pet anchors the page on the pet's name and milestones.
+          </div>
         </div>
 
         {/* Chart animation speed — affects the dot reveal on the home
@@ -4367,11 +4710,24 @@ function Onboarding({ onClose, goalSeconds, onChangeGoal, askConfirm, showInitia
           )}
         </div>
         <div className="flex-1 min-h-0 px-6 py-3" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <img
-            src={`${import.meta.env.BASE_URL}onboarding-${step + 1}.svg`}
-            alt=""
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
-            draggable={false}
+          {/* SVGs are loaded as a CSS mask so the artwork is painted in
+              var(--ink) — themes do the rest: dark ink in light mode,
+              cream ink in dark mode. */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: '100%',
+              height: '100%',
+              background: 'var(--ink)',
+              maskImage:        `url(${import.meta.env.BASE_URL}onboarding-${step + 1}.svg)`,
+              WebkitMaskImage:  `url(${import.meta.env.BASE_URL}onboarding-${step + 1}.svg)`,
+              maskRepeat:       'no-repeat',
+              WebkitMaskRepeat: 'no-repeat',
+              maskPosition:       'center',
+              WebkitMaskPosition: 'center',
+              maskSize:        'contain',
+              WebkitMaskSize:  'contain',
+            }}
           />
         </div>
       </div>
@@ -4419,6 +4775,10 @@ export default function App() {
   // Default to 'fast' so the reveal feels snappy on the home tile; users
   // can override (or switch to 'off') via Settings → Developer tools.
   const [chartAnimSpeed, setChartAnimSpeed] = useState('fast');
+  // Home aesthetic. 'default' = the production look (cards, eyebrows, pill
+  // CTAs). 'journey' and 'pet' are exploratory layouts kept reachable via
+  // Settings → Developer tools while we settle on a direction.
+  const [homeVariant, setHomeVariant] = useState('default');
   const [notifPermission, setNotifPermission] = useState(() => getNotificationPermission());
   const [goalSeconds, setGoalSeconds] = useState(DEFAULT_GOAL_SECONDS);
   // Persisted as the goalSeconds value for which the goal-reached
@@ -4508,6 +4868,9 @@ export default function App() {
       if (['off', 'slow', 'medium', 'fast'].includes(settings.chartAnimSpeed)) {
         setChartAnimSpeed(settings.chartAnimSpeed);
       }
+      if (['default', 'journey', 'pet'].includes(settings.homeVariant)) {
+        setHomeVariant(settings.homeVariant);
+      }
       if (typeof settings.warmUpMaxSeconds === 'number'
           && settings.warmUpMaxSeconds >= 5 && settings.warmUpMaxSeconds <= WARMUP_MAX_TIME_CAP) {
         setWarmUpMaxSeconds(settings.warmUpMaxSeconds);
@@ -4568,12 +4931,13 @@ export default function App() {
       goalSeconds,
       themeMode,
       chartAnimSpeed,
+      homeVariant,
       warmUpMaxSeconds,
       warmUpCount: warmUpCountPref,
       settleSeconds,
       petName,
     });
-  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, warmUpMaxSeconds, warmUpCountPref, settleSeconds, petName, loaded]);
+  }, [notificationsEnabledRaw, volume, growthIntensity, goalSeconds, themeMode, chartAnimSpeed, homeVariant, warmUpMaxSeconds, warmUpCountPref, settleSeconds, petName, loaded]);
 
   // Apply themeMode to <html data-theme>. CSS does the rest:
   //   - 'system' → no attribute → :root + prefers-color-scheme media query
@@ -4972,6 +5336,8 @@ export default function App() {
             onUpdateGoal={handleUpdateGoalFromHome}
             onDismissGoalReached={handleDismissGoalReached}
             chartAnimSpeed={chartAnimSpeed}
+            homeVariant={homeVariant}
+            petName={petName}
           />
         ) : view === 'settings' ? (
           <SettingsView
@@ -5002,6 +5368,8 @@ export default function App() {
             onLoadProfile={handleLoadProfile}
             chartAnimSpeed={chartAnimSpeed}
             onChartAnimSpeedChange={setChartAnimSpeed}
+            homeVariant={homeVariant}
+            onHomeVariantChange={setHomeVariant}
             onOpenInspector={() => setView('inspector')}
             onBack={() => setView('settings')}
           />
